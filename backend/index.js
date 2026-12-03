@@ -171,6 +171,8 @@ exports.activate = (context) => {
   h('reveal', (file) => ctx.shell.showItemInFolder(file));
   // 圖片分頁（png、jpg、gif、webp…）：base64，單張 20 MB
   h('readImage', (file) => preview.readImage(file));
+  // PDF 分頁：base64，上限 50 MB
+  h('readPdf', (file) => preview.readPdf(file));
   // Markdown 預覽的本機圖片 → data: URL（限制在專案資料夾，或文件所在的資料夾）
   h('previewAsset', ({ id, file, src }) => {
     let root = null;
