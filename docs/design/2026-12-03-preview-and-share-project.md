@@ -48,7 +48,7 @@
 | 項目 | 取捨 | 處理方式 |
 |---|---|---|
 | 大檔案預覽 | base64 會讓資料變大約 4/3，而且整份檔案都要放進記憶體 | 上限：圖片 20 MB、PDF 50 MB（同 `MAX_OPEN`）；超過時保留「用預設應用程式開啟」 |
-| PDF 引擎 | 要內附 pdf.js，套件會變大幾 MB | 只打包 `build/` 和 `legacy/build/` 裡用得到的檔案，其餘寫進 `.tbxignore`；`cmaps/`、`standard_fonts/` 要保留，否則中文和非嵌入字型的 PDF 會缺字 |
+| PDF 引擎 | 要內附 pdf.js，套件會變大幾 MB | 只打包 `build/pdf.min.mjs`、`build/pdf.worker.min.mjs`、`cmaps/`、`standard_fonts/`、`wasm/`、`iccs/`，其餘（含選用的原生套件 `@napi-rs/canvas`）寫進 `.tbxignore`；實際打包後套件從 2.7 MB 增加到 5.2 MB。`cmaps/`、`standard_fonts/` 要保留，否則中文和非嵌入字型的 PDF 會缺字 |
 | 平台標準格式 `tooldock.project` | 做不到，因為標準格式只能由平台新增 | 繼續使用 `git-tool.project` v1。格式本身沒有綁 Git（欄位只有 `name`、`path`、`file`、`line`），其他擴充也能接收；在 README 寫明這件事，讓其他工具知道怎麼接 |
 | 平台的接收端選擇器 | 只有一個接收端時，平台不會跳出選擇器 | **由擴充自己顯示「分享專案」選單**，選了之後用 `preferReceiver` 交付（4.2） |
 | 沒有接收端時的「到商店尋找」 | 平台只會在 `fallback: 'export'` 時顯示，但專案交換包不能存成 `.tdx`（3.3） | 用 `fallback: 'none'`，自己提示「可以到擴充商店安裝 Git 工具等可以接收專案的工具」 |
@@ -97,13 +97,13 @@
 
 ### 3.3 PDF 預覽
 
-- **引擎**：擴充內附 `pdfjs-dist`。平台 v1.10.0 是 Electron 45（新版 Chromium），用 `build/` 就可以，不需要 `legacy/build/`。
-- **資料流**：後端 `readBinary(file, { max: 50 MB })` 傳回 base64，畫面轉成 `Uint8Array` 交給 `pdfjsLib.getDocument({ data })`。worker 從 `../node_modules/pdfjs-dist/build/pdf.worker.min.mjs` 以同源方式載入。
+- **引擎**：擴充內附 `pdfjs-dist` 6.x。平台 v1.10.0 是 Electron 45（新版 Chromium），用 `build/` 就可以，不需要 `legacy/build/`。`tbx-ext://` 已註冊為 `standard`、`secure`、`supportFetchAPI`，worker 與字型、CMap 都能從同源載入。檢視器放在 `ui/pdf-view.js`。
+- **資料流**：後端 `readPdf(file)`（上限 50 MB） 傳回 base64，畫面轉成 `Uint8Array` 交給 `pdfjsLib.getDocument({ data })`。worker 從 `../node_modules/pdfjs-dist/build/pdf.worker.min.mjs` 以同源方式載入。
 - **畫面**：
   - 頁面直向排列，只畫出捲動到的頁面附近幾頁
   - 工具列：頁碼「3 / 12」（可以輸入頁碼跳頁）、縮放（符合寬度、符合頁面、百分比）、旋轉
   - `⌘F` 在 PDF 裡搜尋文字（用 pdf.js 的文字層），有文字層時可以選取和複製文字
-- **安全性**：設定 `isEvalSupported: false`，不執行 PDF 裡的 JavaScript；PDF 裡的連結只開 `http(s)`，而且用 `openExternal` 開啟。
+- **安全性**：pdf.js 6 已移除 `isEvalSupported`，也不執行 PDF 裡的 JavaScript（沒有開啟 scripting）；PDF 裡的連結只開 `http(s)`，而且用 `openExternal` 開啟。
 - **錯誤處理**：有密碼的 PDF 先詢問密碼；檔案損毀或解析失敗時，顯示錯誤原因和「用預設應用程式開啟」。
 - 打包時用 `.tbxignore` 排除 `pdfjs-dist` 用不到的檔案，例如 `web/`、`types/`、`*.map`、沒有用到的那一份 build。
 

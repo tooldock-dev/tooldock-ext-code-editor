@@ -63,3 +63,34 @@
 .img-box img.pixelated { image-rendering: pixelated; }
 .img-msg { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; flex: 1; color: var(--fg-muted); }
 .img-msg[hidden] { display: none; }
+
+/* PDF 分頁 */
+.pdf-view { display: flex; flex-direction: column; background: var(--bg); }
+.pdf-bar .pdf-page { width: 46px; min-height: 24px; padding: 0 4px; text-align: center; font-size: 12px; }
+.pdf-bar .pdf-total { color: var(--fg-muted); font-size: 12px; white-space: nowrap; }
+.pdf-bar .pdf-gap { width: 10px; }
+.pdf-bar .pdf-zoom { min-height: 24px; font-size: 12px; }
+.pdf-bar .sp { flex: 1; }
+.pdf-bar .pdf-find { width: 180px; min-height: 24px; padding: 0 6px; font-size: 12px; }
+.pdf-bar .pdf-count { min-width: 56px; color: var(--fg-muted); font-size: 12px; text-align: center; white-space: nowrap; }
+.pdf-scroll { position: relative; flex: 1; min-height: 0; overflow: auto; outline: none; background: var(--bg-elevated); }
+.pdf-scroll[hidden] { display: none; }
+.pdf-pages { display: flex; flex-direction: column; align-items: center; gap: 12px; width: max-content; min-width: 100%; padding: 12px 20px; box-sizing: border-box; }
+.pdf-pg { position: relative; flex: none; background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .35); }
+.pdf-pg canvas { display: block; }
+.pdf-links { position: absolute; inset: 0; pointer-events: none; }
+.pdf-link { position: absolute; pointer-events: auto; cursor: pointer; }
+.pdf-link:hover { background: rgba(255, 213, 0, .2); }
+.pdf-pg .textLayer span.pdf-hit { background: rgba(255, 213, 0, .45); border-radius: 2px; }
+.pdf-pg .textLayer span.pdf-hit.cur { background: rgba(255, 140, 0, .7); }
+
+/* pdf.js 文字層（取自 pdfjs-dist/web/pdf_viewer.css 的 .textLayer，只保留選取需要的部分） */
+.textLayer { color-scheme: only light; position: absolute; text-align: initial; inset: 0; overflow: clip; opacity: 1; line-height: 1; letter-spacing: normal; word-spacing: normal; text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; caret-color: CanvasText; z-index: 0; --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)); }
+.textLayer :is(span, br) { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0% 0%; user-select: text; }
+.textLayer > :not(.markedContent), .textLayer .markedContent span:not(.markedContent) { z-index: 1; --font-height: 0; font-size: calc(var(--text-scale-factor) * var(--font-height)); --scale-x: 1; --rotate: 0deg; transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }
+.textLayer .markedContent { display: contents; }
+.textLayer span[role="img"] { user-select: none; cursor: default; }
+.textLayer ::selection { background: color-mix(in srgb, AccentColor, transparent 50%); color: transparent; }
+.textLayer br::selection { background: transparent; }
+.textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
+.textLayer.selecting .endOfContent { top: 0; }

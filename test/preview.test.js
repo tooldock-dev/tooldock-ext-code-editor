@@ -88,3 +88,19 @@ test('圖片分頁：畫面判斷的副檔名和後端一致（SVG 以文字開�
   assert.equal(C.isImageName('notes.txt'), false);
   assert.equal(C.isImageName(null), false);
 });
+
+test('PDF 分頁：readPdf 回傳 base64；上限 50 MB；不是 PDF 時拒絕', () => withTmp((dir) => {
+  const PDF = Buffer.from('%PDF-1.4\n%%EOF\n');
+  write(dir, 'a.pdf', PDF);
+  const r = preview.readPdf(path.join(dir, 'a.pdf'));
+  assert.equal(r.mime, 'application/pdf');
+  assert.equal(r.base64, PDF.toString('base64'));
+  assert.equal(r.size, PDF.length);
+  assert.equal(preview.MAX_PDF, 50 * 1024 * 1024);
+  const big = preview.readPdf(path.join(dir, 'a.pdf'), { max: 4 });
+  assert.equal(big.tooLarge, true);
+  assert.equal(big.base64, undefined);
+  write(dir, 'a.png', PNG);
+  assert.throws(() => preview.readPdf(path.join(dir, 'a.png')), /不是 PDF/);
+  assert.throws(() => preview.readPdf(path.join(dir, 'none.pdf')), /找不到/);
+}));

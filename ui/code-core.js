@@ -1334,6 +1334,49 @@
     return !!m && IMAGE_EXTS.includes(m[1].toLowerCase());
   };
 
+  /* ───────────── PDF 分頁 ───────────── */
+
+  const isPdfName = (name) => /\.pdf$/i.test(String(name || ''));
+  const PDF_ZOOMS = [0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 6, 8];
+  const clampZoom = (s) => Math.max(0.1, Math.min(8, s));
+
+  /**
+   * PDF 的顯示倍率：mode 為 'width'（符合寬度）、'page'（符合頁面）或數字（固定倍率）。
+   * pageW／pageH 是第一頁的尺寸（pt，已套用旋轉），boxW／boxH 是可用空間（px，已扣掉邊距）。
+   */
+  function pdfScale(mode, pageW, pageH, boxW, boxH) {
+    if (typeof mode === 'number') return clampZoom(mode);
+    if (!(pageW > 0) || !(pageH > 0)) return 1;
+    const s = mode === 'page' ? Math.min(boxW / pageW, boxH / pageH) : boxW / pageW;
+    return clampZoom(s);
+  }
+
+  /** 放大（dir 1）／縮小（dir -1）到下一個固定倍率；已在兩端時不變 */
+  function pdfZoomStep(cur, dir) {
+    const eps = 1e-6;
+    const next = dir > 0 ? PDF_ZOOMS.find((z) => z > cur + eps) : [...PDF_ZOOMS].reverse().find((z) => z < cur - eps);
+    return next === undefined ? cur : next;
+  }
+
+  /**
+   * 在各頁文字中找下一個（dir 1）或上一個（dir -1）符合的位置，不分大小寫，找到底會繞回。
+   * from：{ page, index }（index -1 表示從該頁開頭找起）。回傳 { page, index, count }，沒有時回傳 null。
+   */
+  function findInPages(pages, query, from, dir = 1) {
+    const q = String(query || '').toLowerCase();
+    if (!q) return null;
+    const hits = [];
+    pages.forEach((text, page) => {
+      const s = String(text || '').toLowerCase();
+      for (let i = s.indexOf(q); i >= 0; i = s.indexOf(q, i + 1)) hits.push({ page, index: i });
+    });
+    if (!hits.length) return null;
+    const after = (h) => h.page > from.page || (h.page === from.page && h.index > from.index);
+    const before = (h) => h.page < from.page || (h.page === from.page && h.index < from.index);
+    const hit = dir > 0 ? hits.find(after) || hits[0] : [...hits].reverse().find(before) || hits[hits.length - 1];
+    return { ...hit, count: hits.length };
+  }
+
   /* ───────────── 分享專案（git-tool.project） ───────────── */
 
   /** 程式碼編輯器自己的擴充 id：分享時不列出自己 */
@@ -1372,7 +1415,7 @@
   }
 
   return {
-    shareProjectMenu, projectPayload, IMAGE_EXTS, isImageName,
+    shareProjectMenu, projectPayload, IMAGE_EXTS, isImageName, isPdfName, PDF_ZOOMS, pdfScale, pdfZoomStep, findInPages,
     LANGS, LANG_NAME, langFor, lineComment, escapeHtml, splitHtmlLines, cursorInfo, lineStart, lineRange,
     indent, newline, toggleComment, toLines, diffLines, sideBySide, unified, fold, diffStats,
     hunks, revertHunk, sameHunk,

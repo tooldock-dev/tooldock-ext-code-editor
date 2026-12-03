@@ -70,4 +70,18 @@ function readImage(file, { max = MAX_ASSET } = {}) {
   return { ...base, base64: fs.readFileSync(file).toString('base64') };
 }
 
-module.exports = { assetDataUrl, readImage, mimeOf, IMAGE_MIME, MAX_ASSET, _reset: () => cache.clear() };
+const MAX_PDF = 50 * 1024 * 1024;
+
+/** PDF 分頁：和 readImage 相同，上限 50 MB（與可開啟的文字檔相同） */
+function readPdf(file, { max = MAX_PDF } = {}) {
+  if (typeof file !== 'string' || !path.isAbsolute(file)) throw new Error('檔案路徑不正確');
+  if (path.extname(file).toLowerCase() !== '.pdf') throw new Error(`不是 PDF 檔案：${path.basename(file)}`);
+  let st;
+  try { st = fs.statSync(file); } catch { throw new Error(`找不到檔案：${file}`); }
+  if (!st.isFile()) throw new Error(`找不到檔案：${file}`);
+  const base = { name: path.basename(file), mtime: st.mtimeMs, size: st.size, mime: 'application/pdf' };
+  if (st.size > max) return { ...base, tooLarge: true, max };
+  return { ...base, base64: fs.readFileSync(file).toString('base64') };
+}
+
+module.exports = { assetDataUrl, readImage, readPdf, mimeOf, IMAGE_MIME, MAX_ASSET, MAX_PDF, _reset: () => cache.clear() };

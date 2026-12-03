@@ -135,18 +135,21 @@ function banner(msg, actions = []) {
 }
 
 /** 單行輸入對話框（Electron 不支援 window.prompt） */
-function ask(title, value = '', { hint = '', select } = {}) {
+function ask(title, value = '', { hint = '', select, secret = false } = {}) {
   return new Promise((resolve) => {
     const m = $('#modal');
     const input = $('#modalInput');
     $('#modalTitle').textContent = title;
     $('#modalHint').textContent = hint;
+    input.type = secret ? 'password' : 'text';
     input.value = value;
     m.hidden = false;
     input.focus();
     if (select) input.setSelectionRange(select[0], select[1]); else input.select();
     const done = (v) => {
       m.hidden = true;
+      input.type = 'text';
+      if (secret) input.value = '';
       $('#modalBox').onsubmit = null;
       $('#modalCancel').onclick = null;
       input.onkeydown = null;
@@ -1122,7 +1125,7 @@ function activate(id) {
       t.view.render(true);
       if (mdMode(t) === 'preview') t.md.scroll.focus({ preventScroll: true }); else t.view.focus();
       checkExternal(t);
-    } else if (t.kind === 'image') {
+    } else if (t.kind === 'image' || t.kind === 'pdf') {
       t.view.scroll.focus({ preventScroll: true });
       checkExternal(t);
     }
@@ -1146,7 +1149,7 @@ const readDoc = (file) => td.invoke(/\.class$/i.test(file) ? 'decompile' : 'read
 
 /** 開啟檔案；preview 時取代目前的預覽分頁（沒有修改過的才會被取代）。圖片以圖片分頁開啟 */
 async function openFile(file, { preview = false, line, col } = {}) {
-  if (C.isImageName(file)) return openImage(file, { preview });
+  if (C.isImageName(file) || C.isPdfName(file)) return openViewer(file, { preview });
   let t = st.tabs.find((x) => x.kind === 'file' && x.file === file);
   if (t) {
     if (!preview && t.preview) pinTab(t);
@@ -1274,7 +1277,7 @@ async function save(t = activeTab(), as = false) {
 
 /** 檔案在外部被修改：沒有修改過就直接重新載入，否則詢問 */
 async function checkExternal(t) {
-  if (t && t.kind === 'image' && !t.checking) {
+  if (t && (t.kind === 'image' || t.kind === 'pdf') && !t.checking) {
     t.checking = true;
     try {
       const s = await td.invoke('stat', t.file);
@@ -1316,7 +1319,7 @@ function updateStatusBar() {
   for (const id of ['#stWrap', '#stCol', '#stIndent', '#stEol', '#stLang']) $(id).hidden = !isFile;
   $('#stEnc').textContent = !isFile ? '' : t.decompiled ? (t.decompiled === 'cfr' ? '反編譯（唯讀）' : '類別結構（唯讀）')
     : t.encoding === 'utf8' ? (t.bom ? 'UTF-8 BOM' : 'UTF-8') : `${t.encoding.toUpperCase()}（唯讀）`;
-  if (!isFile) { $('#stPos').textContent = t && t.kind === 'image' ? t.view.info() : ''; return; }
+  if (!isFile) { $('#stPos').textContent = t && (t.kind === 'image' || t.kind === 'pdf') ? t.view.info() : ''; return; }
   $('#stWrap').classList.toggle('on', !!setting('wordWrap', false));
   $('#stIndent').textContent = setting('insertSpaces', true) ? `空格：${setting('tabSize', 4)}` : `Tab：${setting('tabSize', 4)}`;
   $('#stEol').textContent = t.eol === '\r\n' ? 'CRLF' : 'LF';
@@ -1514,19 +1517,20 @@ class ImageView {
   destroy() { this.el.remove(); }
 }
 
-/** 開啟圖片分頁；preview 時取代目前的預覽分頁 */
-async function openImage(file, { preview = false } = {}) {
-  let t = st.tabs.find((x) => x.kind === 'image' && x.file === file);
+/** 開啟圖片或 PDF 分頁（ImageView／PdfView，後者在 pdf-view.js）；preview 時取代目前的預覽分頁 */
+async function openViewer(file, { preview = false } = {}) {
+  const kind = C.isPdfName(file) ? 'pdf' : 'image';
+  let t = st.tabs.find((x) => x.kind === kind && x.file === file);
   if (t) {
     if (!preview && t.preview) pinTab(t);
     activate(t.id);
     return t;
   }
   if (!(await td.invoke('stat', file))) throw new Error(`找不到檔案：${file}`);
-  t = { kind: 'image', file, name: basename(file), title: file, preview };
+  t = { kind, file, name: basename(file), title: file, preview };
   const old = preview ? st.tabs.find((x) => x.preview && !isDirty(x)) : null;
   addTab(t);
-  t.view = new ImageView(t);
+  t.view = kind === 'pdf' ? new PdfView(t) : new ImageView(t);
   t.view.el.hidden = true;
   if (old) closeTab(old.id, true);
   activate(t.id);
@@ -1863,7 +1867,7 @@ async function saveState() {
   const a = activeTab();
   const state = {
     expanded: [...st.tree.expanded],
-    tabs: st.tabs.filter((t) => (t.kind === 'file' || t.kind === 'image') && t.file && relOf(t.file) !== null && !t.preview).map((t) => relOf(t.file)),
+    tabs: st.tabs.filter((t) => (t.kind === 'file' || t.kind === 'image' || t.kind === 'pdf') && t.file && relOf(t.file) !== null && !t.preview).map((t) => relOf(t.file)),
     active: a && a.file ? relOf(a.file) : null,
     side: st.side,
     // 只記專案裡的檔案（相對路徑），最多 200 筆
@@ -2605,7 +2609,7 @@ function codeTab() { const t = activeTab(); return t && t.kind === 'file' && !t.
 
 function openFind(replace) {
   const t = codeTab();
-  if (!t) return;
+  if (!t) { const a = activeTab(); if (a && a.kind === 'pdf' && !replace) a.view.focusFind(); return; }
   if (mdMode(t) === 'preview') { notice('預覽模式不能尋找，請切換到「編輯」或「分割」'); return; }
   st.find.open = true;
   $('#findBar').hidden = false;
@@ -2715,7 +2719,7 @@ async function afterDiskChange(changed) {
     } catch { /* 檔案讀不到時留給下次檢查 */ }
   }
   for (const t of st.tabs) if ((t.kind === 'diff' || t.kind === 'history') && set.has(t.entry.file)) t.view.onFileChanged();
-  for (const t of st.tabs) if (t.kind === 'image' && set.has(t.file)) t.view.load();
+  for (const t of st.tabs) if ((t.kind === 'image' || t.kind === 'pdf') && set.has(t.file)) t.view.load();
   st.fileList = null;
   await loadTree();
   renderTabs();
