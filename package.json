@@ -15,7 +15,7 @@
   "tooldock": {
     "id": "code-editor",
     "displayName": "程式碼編輯器",
-    "description": "像記事本一樣輕巧的程式碼編輯器：建立專案、瀏覽資料夾、語法高亮、多分頁編輯、多游標與列編輯、尋找取代、跳到定義、跨檔案搜尋與取代、反編譯 .class；Git 異動清單、並排／行內差異比對、還原變更與檔案歷史；可以把專案分享給 Git 工具等其他工具；一鍵在終端機開啟專案資料夾；Markdown、CSV、JSON 可以分享給其他工具",
+    "description": "像記事本一樣輕巧的程式碼編輯器：建立專案、瀏覽資料夾、語法高亮、多分頁編輯、多游標與列編輯、尋找取代、跳到定義、跨檔案搜尋與取代、反編譯 .class；Git 異動清單、並排／行內差異比對、還原變更與檔案歷史；Markdown 可以切換編輯／分割／預覽；可以把專案分享給 Git 工具等其他工具；一鍵在終端機開啟專案資料夾；Markdown、CSV、JSON 可以分享給其他工具",
     "icon": "💻",
     "engine": "^1.4.0",
     "activationEvents": [],
@@ -64,6 +64,10 @@
         {
           "id": "codeEditor.shareFile",
           "title": "程式碼編輯器：分享目前檔案給其他工具（Markdown、CSV、JSON）"
+        },
+        {
+          "id": "codeEditor.toggleMarkdownPreview",
+          "title": "程式碼編輯器：切換 Markdown 預覽"
         }
       ],
       "configuration": {
@@ -139,7 +143,8 @@
     }
   },
   "dependencies": {
-    "highlight.js": "^11.12.0"
+    "highlight.js": "^11.12.0",
+    "markdown-it": "^14.3.3"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

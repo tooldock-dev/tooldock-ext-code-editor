@@ -31,6 +31,7 @@ const st = {
   diffMode: 'sbs',
   find: { open: false, caseSens: false, regex: false },
   targets: [], // 能接收 git-tool.project 的其他工具（Git 工具等）
+  mdModes: {}, // Markdown 檔案的顯示模式：專案相對路徑（專案外為絕對路徑）→ 'split' | 'preview'；沒有記錄就是 'edit'
 };
 
 const project = () => st.projects.find((p) => p.id === st.pid) || null;
@@ -304,6 +305,7 @@ class CodeView {
     this.raf = requestAnimationFrame(() => this.render());
     updateTab(this.tab);
     scheduleFindCount();
+    if (this.tab.md) scheduleMd(this.tab);
   }
 
   render(force) {
@@ -1110,20 +1112,20 @@ function pinTab(t) {
 
 function activate(id) {
   st.active = id;
-  for (const t of st.tabs) t.view.el.hidden = t.id !== id;
+  for (const t of st.tabs) layoutTab(t);
   const t = activeTab();
   renderTabs();
   updateStatusBar();
   if (t) {
     if (t.kind === 'file' && !t.unavailable) {
       t.view.render(true);
-      t.view.focus();
+      if (mdMode(t) === 'preview') t.md.scroll.focus({ preventScroll: true }); else t.view.focus();
       checkExternal(t);
     }
     const rel = t.file ? relOf(t.file) : null;
     if (rel !== null) { st.tree.sel = rel; markTreeSel(); }
   }
-  if (st.find.open) refreshFind();
+  if (st.find.open) { if (mdMode(t) === 'preview') closeFind(); else refreshFind(); }
   if (st.side === 'git') renderGit();
   saveStateSoon();
 }
@@ -1183,6 +1185,7 @@ function fillDoc(t, doc) {
   t.view.tab.lang = t.lang;
   t.view.setReadOnly(t.readOnly);
   t.view.setText(doc.text);
+  if (t.md) { t.md.rendered = null; t.md.imgs.clear(); scheduleMd(t, 0); }
   if (t.decompiled) notice(`${t.name}：${doc.note}`);
   else if (t.readOnly) notice(`${t.name} 以 ${t.encoding.toUpperCase()} 開啟，為唯讀`);
   ensureLang(t.lang).then(() => t.view.render(true));
@@ -1212,6 +1215,7 @@ async function closeTab(id, silent) {
   const i = st.tabs.indexOf(t);
   st.tabs.splice(i, 1);
   t.view.destroy();
+  if (t.md) { clearTimeout(t.md.timer); t.md.el.remove(); t.md = null; }
   if (st.active === id) {
     const next = st.tabs[i] || st.tabs[i - 1];
     st.active = null;
@@ -1293,6 +1297,7 @@ async function checkExternal(t) {
 function updateStatusBar() {
   const t = activeTab();
   const isFile = t && t.kind === 'file' && !t.unavailable;
+  updateMdBar();
   $('#stPath').textContent = t ? (t.file ? (relOf(t.file) ?? t.file) : t.name) : '';
   $('#stPath').title = t && t.file ? t.file : '';
   for (const id of ['#stWrap', '#stCol', '#stIndent', '#stEol', '#stLang']) $(id).hidden = !isFile;
@@ -1304,6 +1309,7 @@ function updateStatusBar() {
   $('#stEol').textContent = t.eol === '\r\n' ? 'CRLF' : 'LF';
   $('#stLang').value = t.lang;
   t.view.updateStatus();
+  if (mdMode(t) === 'preview') $('#stPos').textContent = 'Markdown 預覽（唯讀）';
 }
 
 function applySettings() {
@@ -1379,6 +1385,7 @@ async function loadProject(id, state) {
   renderProjects();
   const s = state !== undefined ? state : await td.invoke('selectProject', st.pid);
   if (!st.pid) { renderTree(); renderGit(); return; }
+  st.mdModes = s && s.mdModes && typeof s.mdModes === 'object' ? { ...s.mdModes } : {};
   if (s && Array.isArray(s.expanded)) for (const r of s.expanded) st.tree.expanded.add(r);
   if (s && s.side) setSide(s.side);
   busy.step('讀取檔案樹');
@@ -1394,6 +1401,200 @@ async function loadProject(id, state) {
     const a = s.active && st.tabs.find((t) => t.file === absOf(s.active));
     if (a) activate(a.id);
   }
+}
+
+/* ───────────── Markdown 預覽（編輯｜分割｜預覽） ───────────── */
+
+const MD_MODES = ['edit', 'split', 'preview'];
+let mdLib = null; // Promise<MdRender 解析器>：第一次預覽時才載入 markdown-it
+
+const mdCapable = (t) => !!t && t.kind === 'file' && !t.unavailable && !!t.file && MdRender.isMarkdown(t.name);
+const mdMode = (t) => (t && t.md ? t.md.mode : 'edit');
+const mdKey = (t) => { const rel = relOf(t.file); return rel !== null ? rel : t.file; };
+
+/** 程式碼區塊的語言名稱 → highlight.js 的語言 id；認不出時回傳 null */
+const MD_LANG_ALIAS = {
+  shell: 'bash', sh: 'bash', zsh: 'bash', console: 'bash', js: 'javascript', jsx: 'javascript', ts: 'typescript', tsx: 'typescript',
+  html: 'xml', vue: 'xml', svg: 'xml', golang: 'go', 'c#': 'csharp', cs: 'csharp', 'c++': 'cpp', kt: 'kotlin', rs: 'rust',
+  ps1: 'powershell', ps: 'powershell', yml: 'yaml', toml: 'ini', py: 'python', rb: 'ruby', md: 'markdown', bat: 'dos', cmd: 'dos',
+};
+function mdLangId(lang) {
+  const l = String(lang || '').toLowerCase();
+  if (!l) return null;
+  if (C.LANG_NAME[l] && l !== 'plaintext') return l;
+  if (MD_LANG_ALIAS[l]) return MD_LANG_ALIAS[l];
+  const byExt = C.langFor(`x.${l}`);
+  return byExt !== 'plaintext' ? byExt : null;
+}
+
+function loadMdLib() {
+  if (!mdLib) {
+    mdLib = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = '../node_modules/markdown-it/dist/markdown-it.min.js';
+      s.onload = () => resolve(MdRender.create(window.markdownit, {
+        highlight: (code, lang) => {
+          const id = mdLangId(lang);
+          if (!id || !hljs.getLanguage(id)) return '';
+          try { return hljs.highlight(code, { language: id, ignoreIllegals: true }).value; } catch { return ''; }
+        },
+      }));
+      s.onerror = () => { mdLib = null; s.remove(); reject(new Error('無法載入 Markdown 解析器（markdown-it）')); };
+      document.head.append(s);
+    });
+  }
+  return mdLib;
+}
+
+function createMd(t) {
+  const el = document.createElement('div');
+  el.className = 'md-pane';
+  el.hidden = true;
+  el.innerHTML = '<div class="md-split" title="拖曳調整寬度"></div><div class="md-scroll" tabindex="-1"><article class="md-doc"></article></div>';
+  $('#stage').append(el);
+  t.md = {
+    el, scroll: $('.md-scroll', el), doc: $('.md-doc', el),
+    mode: st.mdModes[mdKey(t)] || 'edit', back: 'edit', timer: 0, seq: 0, rendered: null, imgs: new Map(),
+  };
+  el.addEventListener('click', (e) => onMdClick(e, t));
+  $('.md-split', el).addEventListener('mousedown', startMdSplit);
+}
+
+/** 依模式顯示程式碼與預覽；不是 Markdown 的分頁只依是否為目前分頁顯示 */
+function layoutTab(t) {
+  const on = t.id === st.active;
+  if (on && mdCapable(t) && !t.md) createMd(t);
+  if (t.md && !mdCapable(t)) { clearTimeout(t.md.timer); t.md.el.remove(); t.md = null; }
+  const mode = mdMode(t);
+  t.view.el.hidden = !on || mode === 'preview';
+  t.view.el.classList.toggle('md-left', mode === 'split');
+  if (t.md) {
+    t.md.el.hidden = !on || mode === 'edit';
+    t.md.el.classList.toggle('split', mode === 'split');
+    if (on && mode !== 'edit') scheduleMd(t, 0);
+  }
+}
+
+/** 打字停止 150 毫秒後更新預覽（未儲存的修改也會顯示） */
+function scheduleMd(t, delay = 150) {
+  const m = t.md;
+  if (!m || m.mode === 'edit' || t.id !== st.active) return;
+  clearTimeout(m.timer);
+  m.timer = setTimeout(() => renderMd(t).catch(fail), delay);
+}
+
+async function renderMd(t) {
+  const m = t.md;
+  if (!m || m.mode === 'edit') return;
+  const text = t.view.text;
+  if (text === m.rendered) return;
+  const seq = ++m.seq;
+  let r;
+  try { r = await loadMdLib(); } catch (err) { m.doc.innerHTML = `<p class="md-err">${esc(err.message)}</p>`; return; }
+  await Promise.all(r.fenceLangs(text).map(mdLangId).filter(Boolean).map((id) => ensureLang(id)));
+  if (seq !== m.seq || t.md !== m) return;
+  m.doc.innerHTML = r.render(text);
+  m.rendered = text;
+  for (const img of $$('img[data-local]', m.doc)) loadMdImage(t, img);
+}
+
+/** 本機圖片：請後端讀成 data: URL（限制在專案或文件所在的資料夾，單張 20 MB），同一個分頁快取起來 */
+function loadMdImage(t, img) {
+  const src = img.getAttribute('data-local');
+  const cache = t.md.imgs;
+  const apply = (v) => {
+    if (typeof v === 'string') img.src = v;
+    else { img.classList.add('md-broken'); img.title = v.message; }
+  };
+  const hit = cache.get(src);
+  if (hit instanceof Promise) { hit.then(apply); return; }
+  if (hit) { apply(hit); return; }
+  const p = td.invoke('previewAsset', { id: st.pid, file: t.file, src })
+    .catch((err) => new Error((err && err.message) || String(err)));
+  cache.set(src, p);
+  p.then((v) => { if (cache.get(src) === p) cache.set(src, v); apply(v); });
+}
+
+/** 預覽中的連結：http(s) 用瀏覽器開啟；相對路徑在編輯器開啟；其他不處理 */
+function onMdClick(e, t) {
+  const a = e.target.closest('a[href]');
+  if (!a) return;
+  e.preventDefault();
+  const href = a.getAttribute('href');
+  if (/^https?:/i.test(href)) { td.shell.openExternal(href); return; }
+  if (href.startsWith('#') || (/^[a-z][a-z0-9+.-]*:/i.test(href) && !/^[a-z]:[\\/]/i.test(href))) return;
+  let rel;
+  try { rel = decodeURI(href.replace(/[?#].*$/, '')).replace(/\\/g, '/'); } catch { return; }
+  if (!rel) return;
+  const win = t.file.includes('\\');
+  const dir = t.file.replace(/\\/g, '/').replace(/\/[^/]*$/, '');
+  const absolute = rel.startsWith('/') || /^[a-z]:\//i.test(rel);
+  let abs = absolute ? rel : C.joinPath(dir, rel);
+  if (!absolute && dir.startsWith('/')) abs = `/${abs}`;
+  if (win) abs = abs.replace(/\//g, '\\');
+  openFile(abs).catch(() => notice(`找不到檔案：${rel}`, 'err'));
+}
+
+function setMdMode(t, mode) {
+  if (!mdCapable(t) || !MD_MODES.includes(mode)) return;
+  if (!t.md) createMd(t);
+  const m = t.md;
+  if (m.mode === mode) return;
+  if (mode === 'preview') m.back = m.mode;
+  m.mode = mode;
+  const key = mdKey(t);
+  if (mode === 'edit') delete st.mdModes[key]; else st.mdModes[key] = mode;
+  if (mode === 'preview' && st.find.open) closeFind();
+  layoutTab(t);
+  if (mode === 'preview') m.scroll.focus({ preventScroll: true });
+  else { t.view.render(true); t.view.focus(); }
+  updateStatusBar();
+  saveStateSoon();
+}
+
+/** ⌘⇧V：預覽 ↔ 切換到預覽之前的模式 */
+function toggleMdPreview() {
+  const t = activeTab();
+  if (!mdCapable(t)) { notice('只有 Markdown 檔案（.md、.markdown）可以預覽'); return; }
+  setMdMode(t, mdMode(t) === 'preview' ? (t.md.back || 'edit') : 'preview');
+}
+
+function updateMdBar() {
+  const bar = $('#mdBar');
+  const t = activeTab();
+  bar.hidden = !mdCapable(t);
+  if (bar.hidden) return;
+  const mode = mdMode(t);
+  for (const b of $$('button', bar)) b.classList.toggle('on', b.dataset.md === mode);
+}
+
+/** 分割模式的分隔線：拖曳調整左右比例（20%～80%），記住上次的位置 */
+function startMdSplit(e) {
+  e.preventDefault();
+  const stage = $('#stage');
+  const r = stage.getBoundingClientRect();
+  e.currentTarget.classList.add('drag');
+  const handle = e.currentTarget;
+  const move = (ev) => {
+    const p = Math.max(20, Math.min(80, ((ev.clientX - r.left) / r.width) * 100));
+    stage.style.setProperty('--md-split', `${p.toFixed(1)}%`);
+  };
+  const up = () => {
+    handle.classList.remove('drag');
+    removeEventListener('mousemove', move);
+    removeEventListener('mouseup', up);
+    store.set('mdSplit', stage.style.getPropertyValue('--md-split'));
+    const t = activeTab();
+    if (t && t.kind === 'file' && !t.unavailable) t.view.render(true);
+  };
+  addEventListener('mousemove', move);
+  addEventListener('mouseup', up);
+}
+
+function initMdBar() {
+  const sp = store.get('mdSplit', '');
+  if (sp) $('#stage').style.setProperty('--md-split', sp);
+  for (const b of $$('#mdBar button')) b.onclick = () => setMdMode(activeTab(), b.dataset.md);
 }
 
 /* ───────────── 分享專案給其他工具（git-tool.project） ───────────── */
@@ -1517,6 +1718,8 @@ async function saveState() {
     tabs: st.tabs.filter((t) => t.kind === 'file' && t.file && relOf(t.file) !== null && !t.preview).map((t) => relOf(t.file)),
     active: a && a.file ? relOf(a.file) : null,
     side: st.side,
+    // 只記專案裡的檔案（相對路徑），最多 200 筆
+    mdModes: Object.fromEntries(Object.entries(st.mdModes).filter(([k]) => !/^(\/|[a-z]:[\\/])/i.test(k)).slice(-200)),
   };
   try { await td.invoke('saveState', { id: st.pid, state }); } catch { /* 忽略 */ }
 }
@@ -2255,6 +2458,7 @@ function codeTab() { const t = activeTab(); return t && t.kind === 'file' && !t.
 function openFind(replace) {
   const t = codeTab();
   if (!t) return;
+  if (mdMode(t) === 'preview') { notice('預覽模式不能尋找，請切換到「編輯」或「分割」'); return; }
   st.find.open = true;
   $('#findBar').hidden = false;
   const sel = t.view.ta.value.slice(t.view.ta.selectionStart, t.view.ta.selectionEnd);
@@ -3331,6 +3535,7 @@ const KEY_COMMANDS = [
   { id: 'columnMode', group: '多游標與列編輯', title: '切換列選取模式', mac: [], win: [], run: () => toggleColumnMode() },
   { id: 'insertSequence', group: '多游標與列編輯', title: '在每個游標插入數字序列…', mac: [], win: [], editor: true, run: () => insertSequence() },
   { id: 'shareFile', group: '其他', title: '分享目前檔案給其他工具（Markdown、CSV、JSON）', mac: [], win: [], run: () => { const t = codeTab(); return t ? shareFile(t.file) : notice('請先開啟檔案'); } },
+  { id: 'toggleMdPreview', group: '其他', title: '切換 Markdown 預覽', mac: ['Mod+Shift+V'], win: ['Mod+Shift+V'], run: () => toggleMdPreview() },
   { id: 'shareProject', group: '其他', title: '分享專案給其他工具…', mac: [], win: [], run: () => shareProject() },
   { id: 'openTerminal', group: '其他', title: '在終端機開啟專案', mac: ['Mod+Shift+C'], win: ['Mod+Shift+C'], run: () => openTerminalAt('') },
   { id: 'keybindings', group: '其他', title: '鍵盤快捷鍵', mac: ['Mod+K'], win: ['Mod+K'], run: () => openKeysPanel() },
@@ -3374,6 +3579,7 @@ function refreshKeyLabels() {
   $('#findPrev').title = `上一個（Shift+Enter${keyLabel('findPrev') ? `、${keyLabel('findPrev')}` : ''}）`;
   $('#stKeys').title = `鍵盤快捷鍵${keyLabel('keybindings') ? `（${keyLabel('keybindings')}）` : ''}`;
   $('#termBtn').title = `在終端機開啟專案${keyLabel('openTerminal') ? `（${keyLabel('openTerminal')}）` : ''}`;
+  $('#mdBar').title = `Markdown 顯示模式${keyLabel('toggleMdPreview') ? `（${keyLabel('toggleMdPreview')} 切換預覽）` : ''}`;
   const shown = [['quickOpen', 'save'], ['find', 'gotoLine'], ['toggleComment', null], ['searchProject', 'replaceProject'], ['definition', 'navBack'], ['keybindings', null]];
   const cell = (id) => (id ? `<td>${esc(keyLabel(id) || '—')}</td><td>${esc(KEY_BY_ID[id].title)}</td>` : '<td></td><td></td>');
   $('#welcomeKeys').innerHTML = shown.map(([a, b]) => `<tr>${cell(a)}${b ? cell(b) : a === 'toggleComment' ? `<td>${IS_MAC ? '⇥ / ⇧⇥' : 'Tab / Shift+Tab'}</td><td>縮排／取消縮排</td>` : cell(null)}</tr>`).join('');
@@ -3571,6 +3777,7 @@ function bindKeysPanel() {
 async function gotoLine() {
   const t = codeTab();
   if (!t) return;
+  if (mdMode(t) === 'preview') { notice('預覽模式不能前往行，請切換到「編輯」或「分割」'); return; }
   const max = (t.view.text.match(/\n/g) || []).length + 1;
   const v = await ask(`前往行（1–${max.toLocaleString()}，可用「行:欄」）`, '');
   if (!v) { t.view.focus(); return; }
@@ -3650,6 +3857,7 @@ async function runCommand(cmd) {
   else if (cmd === 'openTerminal') await openTerminalAt('');
   else if (cmd === 'shareFile') { const t = codeTab(); if (t) await shareFile(t.file); else notice('請先開啟 Markdown、CSV 或 JSON 檔案'); }
   else if (cmd === 'shareProject') await shareProject();
+  else if (cmd === 'toggleMdPreview') toggleMdPreview();
 }
 
 async function drainPending() {
@@ -3883,6 +4091,7 @@ async function setup() {
   st.diffMode = store.get('diffMode', 'sbs');
   toggleColumnMode(!!store.get('colMode', false), { quiet: true });
   initSplitter();
+  initMdBar();
   bind();
   bindSearch();
   bindDefinitions();

@@ -9,3 +9,16 @@ node_modules/highlight.js/styles/
 node_modules/highlight.js/types/
 node_modules/highlight.js/lib/languages/
 node_modules/highlight.js/*.md
+# markdown-it：畫面只載入 dist/markdown-it.min.js（已內含相依套件），其餘不打包（保留 LICENSE）
+node_modules/markdown-it/lib/
+node_modules/markdown-it/bin/
+node_modules/markdown-it/index.mjs
+node_modules/markdown-it/dist/index.cjs.js
+node_modules/markdown-it/dist/markdown-it.js
+node_modules/markdown-it/*.md
+node_modules/argparse/
+node_modules/entities/
+node_modules/linkify-it/
+node_modules/mdurl/
+node_modules/punycode.js/
+node_modules/uc.micro/

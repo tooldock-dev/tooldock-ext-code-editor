@@ -1,0 +1,49 @@
+/* Markdown 預覽：跟著 ToolDock 的深色／淺色主題；程式碼上色沿用 app.css 的 .hljs-* 顏色 */
+
+#tabRow { display: flex; align-items: stretch; background: var(--bg-elevated); border-bottom: 1px solid var(--border); }
+#tabRow #tabs { flex: 1; min-width: 0; border-bottom: 0; }
+#tabRow:has(#tabs:empty) { display: none; }
+#mdBar { align-self: center; flex: none; margin: 0 8px; }
+#mdBar[hidden] { display: none; }
+
+/* 分割：程式碼在左，預覽在右，比例由 --md-split 決定 */
+#stage > .view.md-left { right: calc(100% - var(--md-split, 50%)); }
+#stage > .md-pane { position: absolute; inset: 0; background: var(--bg); }
+#stage > .md-pane[hidden] { display: none; }
+#stage > .md-pane.split { left: var(--md-split, 50%); border-left: 1px solid var(--border); }
+.md-split { display: none; position: absolute; top: 0; bottom: 0; left: -4px; width: 7px; z-index: 3; cursor: col-resize; }
+.md-pane.split .md-split { display: block; }
+.md-split:hover, .md-split.drag { background: var(--accent); opacity: .5; }
+.md-scroll { position: absolute; inset: 0; overflow: auto; outline: none; }
+
+.md-doc {
+  max-width: 860px; margin: 0 auto; padding: 24px 32px 64px;
+  color: var(--fg); font-size: 14px; line-height: 1.7; word-wrap: break-word;
+}
+.md-doc > :first-child { margin-top: 0; }
+.md-doc h1, .md-doc h2, .md-doc h3, .md-doc h4, .md-doc h5, .md-doc h6 { margin: 1.4em 0 .6em; color: var(--fg-strong); line-height: 1.3; font-weight: 600; }
+.md-doc h1 { font-size: 1.9em; padding-bottom: .3em; border-bottom: 1px solid var(--border); }
+.md-doc h2 { font-size: 1.5em; padding-bottom: .3em; border-bottom: 1px solid var(--border); }
+.md-doc h3 { font-size: 1.25em; }
+.md-doc h4 { font-size: 1.05em; }
+.md-doc h5, .md-doc h6 { font-size: .95em; color: var(--fg-muted); }
+.md-doc p, .md-doc ul, .md-doc ol, .md-doc blockquote, .md-doc table, .md-doc pre { margin: 0 0 1em; }
+.md-doc ul, .md-doc ol { padding-left: 2em; }
+.md-doc li + li { margin-top: .25em; }
+.md-doc li.task-item { list-style: none; }
+.md-doc li.task-item > input { margin: 0 .4em 0 -1.4em; vertical-align: middle; }
+.md-doc a { color: var(--accent); text-decoration: none; cursor: pointer; }
+.md-doc a:hover { text-decoration: underline; }
+.md-doc blockquote { padding: 0 1em; color: var(--fg-muted); border-left: 4px solid var(--border-strong); }
+.md-doc hr { height: 2px; margin: 1.5em 0; background: var(--border); border: 0; }
+.md-doc .page-break { margin: 2em 0; border-top: 2px dashed var(--border-strong); position: relative; }
+.md-doc .page-break::after { content: '分頁'; position: absolute; top: -.8em; left: 50%; transform: translateX(-50%); padding: 0 8px; background: var(--bg); color: var(--fg-faint); font-size: 11px; }
+.md-doc code { padding: .15em .35em; background: var(--bg-hover); border-radius: 4px; font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); font-size: .9em; }
+.md-doc pre { padding: 12px 14px; overflow: auto; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 6px; line-height: 1.5; }
+.md-doc pre code { padding: 0; background: transparent; font-size: .88em; white-space: pre; }
+.md-doc table { border-collapse: collapse; display: block; max-width: 100%; overflow: auto; }
+.md-doc th, .md-doc td { padding: 6px 12px; border: 1px solid var(--border); }
+.md-doc th { background: var(--bg-elevated); font-weight: 600; }
+.md-doc img { max-width: 100%; }
+.md-doc img.md-broken { min-width: 24px; min-height: 24px; padding: 2px 6px; border: 1px dashed var(--git-d); color: var(--fg-muted); font-size: 12px; }
+.md-doc .md-err { color: var(--git-d); }

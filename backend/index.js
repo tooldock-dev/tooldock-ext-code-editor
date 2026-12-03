@@ -14,6 +14,7 @@ const decompiler = require('./decompile');
 const edits = require('./edits');
 const terminal = require('./terminal');
 const P = require('./project');
+const preview = require('./preview');
 
 let ctx = null;
 let pendingCommand = null; // 畫面還沒開時收到的指令：字串，或從其他工具開啟專案時的物件 { command, ... }
@@ -168,6 +169,12 @@ exports.activate = (context) => {
     return recent;
   });
   h('reveal', (file) => ctx.shell.showItemInFolder(file));
+  // Markdown 預覽的本機圖片 → data: URL（限制在專案資料夾，或文件所在的資料夾）
+  h('previewAsset', ({ id, file, src }) => {
+    let root = null;
+    try { root = id ? project(id).root : null; } catch { root = null; }
+    return preview.assetDataUrl({ file, src, root });
+  });
   // 在終端機開啟專案裡的資料夾；rel 是檔案時開它所在的資料夾
   h('openTerminal', ({ id, rel }) => {
     let dir = files.resolveIn(project(id).root, rel || '');
@@ -275,6 +282,7 @@ exports.activate = (context) => {
     ctx.commands.register('codeEditor.addProject', () => toView('addProject')),
     ctx.commands.register('codeEditor.shareFile', () => toView('shareFile')),
     ctx.commands.register('codeEditor.shareProject', () => toView('shareProject')),
+    ctx.commands.register('codeEditor.toggleMarkdownPreview', () => toView('toggleMdPreview')),
     ctx.commands.register('codeEditor.openFile', () => toView('openFile')),
     ctx.commands.register('codeEditor.showChanges', () => toView('showChanges')),
     ctx.commands.register('codeEditor.search', () => toView('search')),
