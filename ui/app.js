@@ -1396,7 +1396,9 @@ async function loadProject(id, state) {
   }
 }
 
-/* ───────────── 和其他工具共享專案（git-tool.project） ───────────── */
+/* ───────────── 分享專案給其他工具（git-tool.project） ───────────── */
+
+const NO_RECEIVER = '沒有可以接收專案的工具，可以到擴充商店安裝「Git 工具」';
 
 /** 重新查詢能接收專案的工具（Git 工具等），更新選單與 Git 面板的按鈕 */
 async function refreshTargets() {
@@ -1406,12 +1408,13 @@ async function refreshTargets() {
   const item = $('#openInItem');
   item.hidden = !st.targets.length || !project();
   item.textContent = targetLabel();
+  $('#shareProjItem').hidden = !td.exchange || !project();
   renderGit();
 }
 const targetLabel = () => (st.targets.length === 1 ? st.targets[0].title || `在${st.targets[0].name}開啟` : '在其他工具開啟…');
 const targetName = () => (st.targets.length === 1 ? st.targets[0].name : '其他工具');
 
-/** 把目前的專案交給 Git 工具；file 為絕對路徑時一併帶上 */
+/** 「在 Git 工具開啟」（專案選單、「變更」分頁的 🌿）：把目前的專案交給 Git 工具；file 為絕對路徑時一併帶上 */
 async function openInFlow({ file, line } = {}) {
   const p = project();
   if (!p || !td.exchange) return;
@@ -1420,9 +1423,57 @@ async function openInFlow({ file, line } = {}) {
   if (rel) { payload.file = rel; if (line) payload.line = line; }
   const pkg = await td.exchange.create('git-tool.project', payload, { title: p.name, description: p.root });
   const r = await td.exchange.share(pkg, { fallback: 'none' });
-  if (r.status === 'no-receiver') { notice('沒有可以接收專案的工具，可以到擴充商店安裝「Git 工具」', 'err'); refreshTargets(); return; }
+  if (r.status === 'no-receiver') { notice(NO_RECEIVER, 'err'); refreshTargets(); return; }
   if (r.status === 'error') throw new Error(r.message || '無法交給其他工具');
   if (r.status === 'delivered' && r.result && r.result.status === 'rejected') throw new Error(r.result.message || '對方無法開啟這個專案');
+}
+
+/**
+ * 把專案交給指定的工具（preferReceiver）。
+ * dir：專案裡的資料夾（相對路徑），省略時是整個專案；file、line：目前開著的檔案（絕對路徑）。
+ */
+async function deliverProject(extId, { dir = '', file, line } = {}) {
+  const p = project();
+  if (!p || !td.exchange) return;
+  const root = dir ? absOf(dir) : p.root;
+  const name = dir ? basename(dir) : p.name;
+  const rel = !dir && file ? relOf(file) : null;
+  const payload = C.projectPayload({ name, root, file: rel, line: rel ? line : undefined });
+  const pkg = await td.exchange.create('git-tool.project', payload, { title: name, description: root });
+  const r = await td.exchange.share(pkg, { fallback: 'none', preferReceiver: extId });
+  if (r.status === 'no-receiver') { notice(NO_RECEIVER, 'err'); refreshTargets(); return; }
+  if (r.status === 'error') throw new Error(r.message || '無法交給其他工具');
+  if (r.status === 'delivered') {
+    if (r.result && r.result.status === 'rejected') throw new Error(r.result.message || '對方無法開啟這個專案');
+    notice(`已把「${name}」交給${r.receiver ? `「${r.receiver.name}」` : '其他工具'}`);
+  }
+}
+
+/**
+ * 「分享專案…」：由這裡列出可以接收專案的工具讓使用者選（只有一個也列出，不直接交給 Git 工具），
+ * 加上在終端機開啟、在檔案總管顯示、複製路徑。dir 有值時分享專案裡的資料夾，只列接收端。
+ * at：選單出現的位置（滑鼠事件或 { clientX, clientY }）；沒有時顯示在畫面上方中間。
+ */
+async function shareProject(at, { dir = '' } = {}) {
+  const p = project();
+  if (!p) { notice('請先建立或選擇專案', 'err'); return; }
+  if (!td.exchange) { notice('這個版本的 ToolDock 不支援資料交換，請更新到 1.4.0 以上', 'err'); return; }
+  await refreshTargets();
+  const t = dir ? null : codeTab();
+  const cur = t && t.file ? { file: t.file, line: C.cursorInfo(t.view.ta.value, t.view.ta.selectionStart).line } : {};
+  const abs = dir ? absOf(dir) : p.root;
+  const items = C.shareProjectMenu(st.targets, { mac: IS_MAC, local: !dir }).map((it) => {
+    if (it === '-') return it;
+    switch (it.kind) {
+      case 'receiver': return [it.label, () => deliverProject(it.extId, { dir, ...cur })];
+      case 'none': return [it.label, () => notice(NO_RECEIVER, 'err')];
+      case 'terminal': return [it.label, () => openTerminalAt(dir)];
+      case 'reveal': return [it.label, () => td.invoke('reveal', abs)];
+      default: return [it.label, () => copyText(abs)];
+    }
+  });
+  const pos = at && at.clientX !== undefined ? at : { clientX: innerWidth / 2 - 140, clientY: 60 };
+  contextMenu({ clientX: pos.clientX, clientY: pos.clientY, preventDefault() {} }, items);
 }
 
 /** 其他工具（Git 工具）送來的專案：切換過去，有指定檔案時開啟並跳到該行 */
@@ -1601,6 +1652,7 @@ function onTreeContext(e) {
   if (row && !isDir && st.git && st.git.repo && !isUntracked(rel)) items.push(['檔案歷史', () => openHistory(absOf(rel))]);
   const rv = row && !isDir ? restorableEntry(rel) : null;
   if (rv) items.push([rv.area === 'untracked' ? '刪除未追蹤的檔案…' : '還原 Git 變更…', () => restoreEntries([rv])]);
+  if (row && isDir && td.exchange) items.push(['分享這個資料夾給其他工具…', () => shareProject(e, { dir: rel })]);
   if (items.length) items.push('-');
   items.push(['新增檔案…', () => createIn(dir, false)], ['新增資料夾…', () => createIn(dir, true)]);
   if (row) items.push(['重新命名…', () => renameEntry(rel)]);
@@ -3279,6 +3331,7 @@ const KEY_COMMANDS = [
   { id: 'columnMode', group: '多游標與列編輯', title: '切換列選取模式', mac: [], win: [], run: () => toggleColumnMode() },
   { id: 'insertSequence', group: '多游標與列編輯', title: '在每個游標插入數字序列…', mac: [], win: [], editor: true, run: () => insertSequence() },
   { id: 'shareFile', group: '其他', title: '分享目前檔案給其他工具（Markdown、CSV、JSON）', mac: [], win: [], run: () => { const t = codeTab(); return t ? shareFile(t.file) : notice('請先開啟檔案'); } },
+  { id: 'shareProject', group: '其他', title: '分享專案給其他工具…', mac: [], win: [], run: () => shareProject() },
   { id: 'openTerminal', group: '其他', title: '在終端機開啟專案', mac: ['Mod+Shift+C'], win: ['Mod+Shift+C'], run: () => openTerminalAt('') },
   { id: 'keybindings', group: '其他', title: '鍵盤快捷鍵', mac: ['Mod+K'], win: ['Mod+K'], run: () => openKeysPanel() },
 ];
@@ -3576,6 +3629,7 @@ const ACTIONS = {
   revealProject: () => project() && td.invoke('reveal', project().root),
   openTerminal: () => openTerminalAt(''),
   openInGit: () => openInFlow(),
+  shareProject: () => { const r = $('#projMenuBtn').getBoundingClientRect(); return shareProject({ clientX: r.right - 300, clientY: r.bottom + 4 }); },
   newFile: () => newUntitled(),
   openFile: () => openFileDialog(),
   newFileIn: () => st.pid && createIn(selDir(), false),
@@ -3595,6 +3649,7 @@ async function runCommand(cmd) {
   else if (cmd === 'keybindings') openKeysPanel();
   else if (cmd === 'openTerminal') await openTerminalAt('');
   else if (cmd === 'shareFile') { const t = codeTab(); if (t) await shareFile(t.file); else notice('請先開啟 Markdown、CSV 或 JSON 檔案'); }
+  else if (cmd === 'shareProject') await shareProject();
 }
 
 async function drainPending() {

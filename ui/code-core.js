@@ -1325,7 +1325,45 @@
     return [];
   }
 
+  /* ───────────── 分享專案（git-tool.project） ───────────── */
+
+  /** 程式碼編輯器自己的擴充 id：分享時不列出自己 */
+  const SELF_ID = 'code-editor';
+
+  /**
+   * 「分享專案…」選單的內容：每個接收端一行（只有一個也列出，讓使用者自己選），接著是本機動作。
+   * 回傳 { kind: 'receiver' | 'none' | 'terminal' | 'reveal' | 'copyPath', label, extId? } 或 '-'（分隔線）。
+   * local: false 時不加本機動作（檔案樹的右鍵選單本來就有）。
+   */
+  function shareProjectMenu(receivers, { mac = false, local = true } = {}) {
+    const out = [];
+    for (const r of receivers || []) {
+      if (!r || !r.extId || r.extId === SELF_ID) continue;
+      const name = r.name || r.extId;
+      const label = `${r.icon ? `${r.icon} ` : ''}${name}${r.title ? `：${r.title}` : ''}`;
+      out.push({ kind: 'receiver', extId: r.extId, label });
+    }
+    if (!out.length) out.push({ kind: 'none', label: '沒有可以接收專案的工具（可以到擴充商店安裝 Git 工具）' });
+    if (!local) return out;
+    out.push('-',
+      { kind: 'terminal', label: '在終端機開啟' },
+      { kind: 'reveal', label: mac ? '在 Finder 中顯示' : '在檔案總管中顯示' },
+      { kind: 'copyPath', label: '複製專案路徑' });
+    return out;
+  }
+
+  /** git-tool.project v1 的 payload：file 是相對於 root 的路徑，有檔案時才帶行號 */
+  function projectPayload({ name, root, file, line }) {
+    const p = { name, path: root };
+    if (file) {
+      p.file = file;
+      if (Number.isInteger(line) && line > 0) p.line = line;
+    }
+    return p;
+  }
+
   return {
+    shareProjectMenu, projectPayload,
     LANGS, LANG_NAME, langFor, lineComment, escapeHtml, splitHtmlLines, cursorInfo, lineStart, lineRange,
     indent, newline, toggleComment, toLines, diffLines, sideBySide, unified, fold, diffStats,
     hunks, revertHunk, sameHunk,
