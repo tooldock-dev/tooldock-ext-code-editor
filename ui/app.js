@@ -378,6 +378,7 @@ class CodeView {
 
   updateStatus() {
     if (this.tab !== activeTab()) return;
+    if (mdMode(this.tab) === 'preview') { $('#stPos').textContent = 'Markdown 預覽（唯讀）'; return; }
     const { line, col } = C.cursorInfo(this.ta.value, this.ta.selectionStart);
     if (this.sels) {
       const n = this.sels.reduce((m, s) => m + Math.abs(s.h - s.a), 0);
@@ -1309,7 +1310,6 @@ function updateStatusBar() {
   $('#stEol').textContent = t.eol === '\r\n' ? 'CRLF' : 'LF';
   $('#stLang').value = t.lang;
   t.view.updateStatus();
-  if (mdMode(t) === 'preview') $('#stPos').textContent = 'Markdown 預覽（唯讀）';
 }
 
 function applySettings() {
