@@ -60,3 +60,31 @@ test('預覽圖片：超過上限時拒絕；檔案修改後重新讀取', () =>
   const b = preview.assetDataUrl({ file, src: 'p.png', root: dir });
   assert.notEqual(a, b);
 }));
+
+test('圖片分頁：readImage 回傳 base64、MIME、大小與修改時間；超過上限只回傳 tooLarge', () => withTmp((dir) => {
+  write(dir, 'a.png', PNG);
+  write(dir, 'b.JPG', PNG);
+  const r = preview.readImage(path.join(dir, 'a.png'));
+  assert.equal(r.mime, 'image/png');
+  assert.equal(r.base64, PNG.toString('base64'));
+  assert.equal(r.size, PNG.length);
+  assert.equal(r.name, 'a.png');
+  assert.ok(r.mtime > 0);
+  assert.equal(preview.readImage(path.join(dir, 'b.JPG')).mime, 'image/jpeg');
+  const big = preview.readImage(path.join(dir, 'a.png'), { max: 4 });
+  assert.equal(big.tooLarge, true);
+  assert.equal(big.base64, undefined);
+  assert.throws(() => preview.readImage(path.join(dir, 'none.png')), /找不到/);
+  write(dir, 'x.txt', 'x');
+  assert.throws(() => preview.readImage(path.join(dir, 'x.txt')), /不支援/);
+}));
+
+test('圖片分頁：畫面判斷的副檔名和後端一致（SVG 以文字開啟，不在其中）', () => {
+  const C = require('../ui/code-core');
+  const exts = Object.keys(preview.IMAGE_MIME).filter((e) => e !== 'svg').sort();
+  assert.deepEqual([...C.IMAGE_EXTS].sort(), exts);
+  assert.equal(C.isImageName('a/b/Logo.PNG'), true);
+  assert.equal(C.isImageName('icon.svg'), false);
+  assert.equal(C.isImageName('notes.txt'), false);
+  assert.equal(C.isImageName(null), false);
+});

@@ -54,4 +54,20 @@ function safeInside(root, target) {
   try { return files.inside(root, target); } catch { return false; }
 }
 
-module.exports = { assetDataUrl, mimeOf, IMAGE_MIME, MAX_ASSET, _reset: () => cache.clear() };
+/**
+ * 圖片分頁：讀取使用者開啟的圖片（和開啟文字檔一樣不限資料夾）。
+ * 回傳 { name, mtime, size, mime, base64 }；超過上限時不讀內容，只回傳 { tooLarge: true, ... }。
+ */
+function readImage(file, { max = MAX_ASSET } = {}) {
+  if (typeof file !== 'string' || !path.isAbsolute(file)) throw new Error('檔案路徑不正確');
+  const mime = mimeOf(file);
+  if (!mime) throw new Error(`不支援的圖片格式：${path.basename(file)}`);
+  let st;
+  try { st = fs.statSync(file); } catch { throw new Error(`找不到檔案：${file}`); }
+  if (!st.isFile()) throw new Error(`找不到檔案：${file}`);
+  const base = { name: path.basename(file), mtime: st.mtimeMs, size: st.size, mime };
+  if (st.size > max) return { ...base, tooLarge: true, max };
+  return { ...base, base64: fs.readFileSync(file).toString('base64') };
+}
+
+module.exports = { assetDataUrl, readImage, mimeOf, IMAGE_MIME, MAX_ASSET, _reset: () => cache.clear() };

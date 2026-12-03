@@ -169,6 +169,8 @@ exports.activate = (context) => {
     return recent;
   });
   h('reveal', (file) => ctx.shell.showItemInFolder(file));
+  // 圖片分頁（png、jpg、gif、webp…）：base64，單張 20 MB
+  h('readImage', (file) => preview.readImage(file));
   // Markdown 預覽的本機圖片 → data: URL（限制在專案資料夾，或文件所在的資料夾）
   h('previewAsset', ({ id, file, src }) => {
     let root = null;

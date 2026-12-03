@@ -47,3 +47,19 @@
 .md-doc img { max-width: 100%; }
 .md-doc img.md-broken { min-width: 24px; min-height: 24px; padding: 2px 6px; border: 1px dashed var(--git-d); color: var(--fg-muted); font-size: 12px; }
 .md-doc .md-err { color: var(--git-d); }
+
+/* SVG 預覽 */
+.md-doc .svg-prev { display: flex; justify-content: center; padding: 16px; background: repeating-conic-gradient(var(--bg-hover) 0 25%, transparent 0 50%) 0 0 / 16px 16px; border: 1px solid var(--border); border-radius: 6px; }
+.md-doc .svg-prev img { max-width: 100%; }
+
+/* 圖片分頁 */
+.img-view { display: flex; flex-direction: column; background: var(--bg); }
+.img-bar { display: flex; align-items: center; gap: 6px; flex: none; padding: 4px 10px; border-bottom: 1px solid var(--border); }
+.img-pct { min-width: 44px; color: var(--fg-muted); font-size: 12px; text-align: center; font-variant-numeric: tabular-nums; }
+.img-scroll { position: relative; flex: 1; min-height: 0; overflow: auto; outline: none; }
+.img-scroll[hidden] { display: none; }
+.img-box { display: flex; align-items: center; justify-content: center; min-width: 100%; min-height: 100%; width: max-content; padding: 16px; box-sizing: border-box; }
+.img-box img { display: block; flex: none; background: repeating-conic-gradient(rgba(128, 128, 128, .28) 0 25%, rgba(128, 128, 128, .1) 0 50%) 0 0 / 16px 16px; box-shadow: 0 0 0 1px var(--border); }
+.img-box img.pixelated { image-rendering: pixelated; }
+.img-msg { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; flex: 1; color: var(--fg-muted); }
+.img-msg[hidden] { display: none; }

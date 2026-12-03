@@ -378,7 +378,7 @@ class CodeView {
 
   updateStatus() {
     if (this.tab !== activeTab()) return;
-    if (mdMode(this.tab) === 'preview') { $('#stPos').textContent = 'Markdown 預覽（唯讀）'; return; }
+    if (mdMode(this.tab) === 'preview') { $('#stPos').textContent = `${mdKind(this.tab) === 'svg' ? 'SVG' : 'Markdown'} 預覽（唯讀）`; return; }
     const { line, col } = C.cursorInfo(this.ta.value, this.ta.selectionStart);
     if (this.sels) {
       const n = this.sels.reduce((m, s) => m + Math.abs(s.h - s.a), 0);
@@ -1122,6 +1122,9 @@ function activate(id) {
       t.view.render(true);
       if (mdMode(t) === 'preview') t.md.scroll.focus({ preventScroll: true }); else t.view.focus();
       checkExternal(t);
+    } else if (t.kind === 'image') {
+      t.view.scroll.focus({ preventScroll: true });
+      checkExternal(t);
     }
     const rel = t.file ? relOf(t.file) : null;
     if (rel !== null) { st.tree.sel = rel; markTreeSel(); }
@@ -1141,8 +1144,9 @@ function addTab(t) {
 /** 讀取要放進分頁的內容：.class 反編譯，其他檔案照原樣讀取 */
 const readDoc = (file) => td.invoke(/\.class$/i.test(file) ? 'decompile' : 'read', file);
 
-/** 開啟檔案；preview 時取代目前的預覽分頁（沒有修改過的才會被取代） */
+/** 開啟檔案；preview 時取代目前的預覽分頁（沒有修改過的才會被取代）。圖片以圖片分頁開啟 */
 async function openFile(file, { preview = false, line, col } = {}) {
+  if (C.isImageName(file)) return openImage(file, { preview });
   let t = st.tabs.find((x) => x.kind === 'file' && x.file === file);
   if (t) {
     if (!preview && t.preview) pinTab(t);
@@ -1216,7 +1220,7 @@ async function closeTab(id, silent) {
   const i = st.tabs.indexOf(t);
   st.tabs.splice(i, 1);
   t.view.destroy();
-  if (t.md) { clearTimeout(t.md.timer); t.md.el.remove(); t.md = null; }
+  if (t.md) { clearTimeout(t.md.timer); if (t.md.blob) URL.revokeObjectURL(t.md.blob); t.md.el.remove(); t.md = null; }
   if (st.active === id) {
     const next = st.tabs[i] || st.tabs[i - 1];
     st.active = null;
@@ -1270,6 +1274,14 @@ async function save(t = activeTab(), as = false) {
 
 /** 檔案在外部被修改：沒有修改過就直接重新載入，否則詢問 */
 async function checkExternal(t) {
+  if (t && t.kind === 'image' && !t.checking) {
+    t.checking = true;
+    try {
+      const s = await td.invoke('stat', t.file);
+      if (s && t.mtime && s.mtime !== t.mtime) { await t.view.load(); notice(`${t.name} 已在外部修改，已重新載入`); }
+    } catch { /* 忽略 */ } finally { t.checking = false; }
+    return;
+  }
   if (!t || t.kind !== 'file' || !t.file || t.checking) return;
   t.checking = true;
   try {
@@ -1304,7 +1316,7 @@ function updateStatusBar() {
   for (const id of ['#stWrap', '#stCol', '#stIndent', '#stEol', '#stLang']) $(id).hidden = !isFile;
   $('#stEnc').textContent = !isFile ? '' : t.decompiled ? (t.decompiled === 'cfr' ? '反編譯（唯讀）' : '類別結構（唯讀）')
     : t.encoding === 'utf8' ? (t.bom ? 'UTF-8 BOM' : 'UTF-8') : `${t.encoding.toUpperCase()}（唯讀）`;
-  if (!isFile) { $('#stPos').textContent = ''; return; }
+  if (!isFile) { $('#stPos').textContent = t && t.kind === 'image' ? t.view.info() : ''; return; }
   $('#stWrap').classList.toggle('on', !!setting('wordWrap', false));
   $('#stIndent').textContent = setting('insertSpaces', true) ? `空格：${setting('tabSize', 4)}` : `Tab：${setting('tabSize', 4)}`;
   $('#stEol').textContent = t.eol === '\r\n' ? 'CRLF' : 'LF';
@@ -1403,12 +1415,135 @@ async function loadProject(id, state) {
   }
 }
 
+/* ───────────── 圖片分頁（png、jpg、gif、webp、bmp、ico、avif） ───────────── */
+
+const ZOOM_STEPS = [0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 12, 16];
+const fmtSize = (n) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
+
+class ImageView {
+  constructor(tab) {
+    this.tab = tab;
+    this.zoom = 0; // 0：符合視窗（只縮小，不放大）；其他：倍率
+    this.nat = null;
+    this.el = document.createElement('div');
+    this.el.className = 'view img-view';
+    this.el.innerHTML = '<div class="img-bar"><div class="seg"><button data-z="fit">符合視窗</button><button data-z="1">100%</button></div>'
+      + '<button class="ib sm" data-z="out" title="縮小（⌘／Ctrl＋滾輪）">−</button><span class="img-pct"></span><button class="ib sm" data-z="in" title="放大（⌘／Ctrl＋滾輪）">＋</button></div>'
+      + '<div class="img-scroll" tabindex="-1"><div class="img-box"><img alt=""></div></div>'
+      + '<div class="img-msg" hidden><div class="t"></div><button class="secondary sm">用預設應用程式開啟</button></div>';
+    this.scroll = $('.img-scroll', this.el);
+    this.img = $('img', this.el);
+    this.msg = $('.img-msg', this.el);
+    $('.img-bar', this.el).addEventListener('click', (e) => {
+      const b = e.target.closest('[data-z]');
+      if (!b) return;
+      const z = b.dataset.z;
+      if (z === 'fit') this.setZoom(0);
+      else if (z === 'in' || z === 'out') this.step(z === 'in' ? 1 : -1);
+      else this.setZoom(Number(z));
+    });
+    this.scroll.addEventListener('wheel', (e) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      this.step(e.deltaY < 0 ? 1 : -1);
+    }, { passive: false });
+    $('button', this.msg).onclick = () => td.shell.openPath(this.tab.file);
+    new ResizeObserver(() => { if (this.zoom === 0) this.apply(); }).observe(this.scroll);
+    $('#stage').append(this.el);
+  }
+
+  /** 讀取圖片；超過 20 MB、格式錯誤或讀不到時顯示原因與「用預設應用程式開啟」 */
+  async load() {
+    const t = this.tab;
+    let r;
+    try { r = await td.invoke('readImage', t.file); } catch (err) { this.message(`無法開啟：${err.message}`); return; }
+    t.mtime = r.mtime;
+    t.size = r.size;
+    if (r.tooLarge) { this.message(`圖片超過 ${Math.round(r.max / 1024 / 1024)} MB（${fmtSize(r.size)}），無法預覽`); return; }
+    await new Promise((res) => { this.img.onload = res; this.img.onerror = res; this.img.src = `data:${r.mime};base64,${r.base64}`; });
+    if (!this.img.naturalWidth) { this.message('無法顯示這個圖片（格式不支援或檔案損毀）'); return; }
+    this.nat = { w: this.img.naturalWidth, h: this.img.naturalHeight };
+    this.msg.hidden = true;
+    this.scroll.hidden = false;
+    this.apply();
+    if (t.id === st.active) updateStatusBar();
+  }
+
+  message(text) {
+    this.nat = null;
+    this.img.removeAttribute('src');
+    $('.t', this.msg).textContent = text;
+    this.msg.hidden = false;
+    this.scroll.hidden = true;
+    if (this.tab.id === st.active) updateStatusBar();
+  }
+
+  /** 目前實際的倍率（符合視窗時依可用空間計算，最多 100%） */
+  scale() {
+    if (!this.nat) return 1;
+    if (this.zoom) return this.zoom;
+    const w = this.scroll.clientWidth - 32;
+    const h = this.scroll.clientHeight - 32;
+    return Math.min(1, w / this.nat.w, h / this.nat.h) || 1;
+  }
+
+  setZoom(z) { this.zoom = z; this.apply(); }
+
+  step(dir) {
+    const cur = this.scale();
+    const next = dir > 0 ? ZOOM_STEPS.find((s) => s > cur + 1e-6) : [...ZOOM_STEPS].reverse().find((s) => s < cur - 1e-6);
+    if (next) this.setZoom(next);
+  }
+
+  apply() {
+    for (const b of $$('.seg button', this.el)) b.classList.toggle('on', b.dataset.z === (this.zoom === 0 ? 'fit' : this.zoom === 1 ? '1' : ''));
+    if (!this.nat) { $('.img-pct', this.el).textContent = ''; return; }
+    const s = this.scale();
+    this.img.style.width = `${Math.max(1, Math.round(this.nat.w * s))}px`;
+    this.img.style.height = `${Math.max(1, Math.round(this.nat.h * s))}px`;
+    this.img.classList.toggle('pixelated', s >= 2);
+    $('.img-pct', this.el).textContent = `${Math.round(s * 100)}%`;
+  }
+
+  /** 狀態列：寬 × 高、檔案大小 */
+  info() {
+    if (!this.nat) return this.tab.size ? fmtSize(this.tab.size) : '';
+    return `${this.nat.w.toLocaleString()} × ${this.nat.h.toLocaleString()} px，${fmtSize(this.tab.size || 0)}`;
+  }
+
+  destroy() { this.el.remove(); }
+}
+
+/** 開啟圖片分頁；preview 時取代目前的預覽分頁 */
+async function openImage(file, { preview = false } = {}) {
+  let t = st.tabs.find((x) => x.kind === 'image' && x.file === file);
+  if (t) {
+    if (!preview && t.preview) pinTab(t);
+    activate(t.id);
+    return t;
+  }
+  if (!(await td.invoke('stat', file))) throw new Error(`找不到檔案：${file}`);
+  t = { kind: 'image', file, name: basename(file), title: file, preview };
+  const old = preview ? st.tabs.find((x) => x.preview && !isDirty(x)) : null;
+  addTab(t);
+  t.view = new ImageView(t);
+  t.view.el.hidden = true;
+  if (old) closeTab(old.id, true);
+  activate(t.id);
+  await t.view.load();
+  if (relOf(file) === null) td.invoke('rememberRecent', file).then((r) => { st.info.recent = r; renderRecent(); }).catch(() => {});
+  return t;
+}
+
 /* ───────────── Markdown 預覽（編輯｜分割｜預覽） ───────────── */
 
 const MD_MODES = ['edit', 'split', 'preview'];
 let mdLib = null; // Promise<MdRender 解析器>：第一次預覽時才載入 markdown-it
 
-const mdCapable = (t) => !!t && t.kind === 'file' && !t.unavailable && !!t.file && MdRender.isMarkdown(t.name);
+/** 可以切換預覽的檔案：'md'（Markdown）或 'svg'（以圖片顯示，SVG 裡的腳本不會執行）；其他回傳 null */
+const mdKind = (t) => (!t || t.kind !== 'file' || t.unavailable || !t.file ? null
+  : MdRender.isMarkdown(t.name) ? 'md' : /\.svg$/i.test(t.name) ? 'svg' : null);
+const mdCapable = (t) => !!mdKind(t);
 const mdMode = (t) => (t && t.md ? t.md.mode : 'edit');
 const mdKey = (t) => { const rel = relOf(t.file); return rel !== null ? rel : t.file; };
 
@@ -1488,6 +1623,7 @@ async function renderMd(t) {
   if (!m || m.mode === 'edit') return;
   const text = t.view.text;
   if (text === m.rendered) return;
+  if (mdKind(t) === 'svg') { renderSvg(t, text); return; }
   const seq = ++m.seq;
   let r;
   try { r = await loadMdLib(); } catch (err) { m.doc.innerHTML = `<p class="md-err">${esc(err.message)}</p>`; return; }
@@ -1496,6 +1632,18 @@ async function renderMd(t) {
   m.doc.innerHTML = r.render(text);
   m.rendered = text;
   for (const img of $$('img[data-local]', m.doc)) loadMdImage(t, img);
+}
+
+/** SVG 預覽：用 <img> 顯示目前的內容（含未儲存的修改） */
+function renderSvg(t, text) {
+  const m = t.md;
+  if (m.blob) URL.revokeObjectURL(m.blob);
+  m.blob = URL.createObjectURL(new Blob([text], { type: 'image/svg+xml' }));
+  m.doc.innerHTML = '<div class="svg-prev"><img alt=""></div>';
+  const img = $('img', m.doc);
+  img.onerror = () => { m.doc.innerHTML = '<p class="md-err">無法顯示這個 SVG（格式錯誤？）</p>'; };
+  img.src = m.blob;
+  m.rendered = text;
 }
 
 /** 本機圖片：請後端讀成 data: URL（限制在專案或文件所在的資料夾，單張 20 MB），同一個分頁快取起來 */
@@ -1555,7 +1703,7 @@ function setMdMode(t, mode) {
 /** ⌘⇧V：預覽 ↔ 切換到預覽之前的模式 */
 function toggleMdPreview() {
   const t = activeTab();
-  if (!mdCapable(t)) { notice('只有 Markdown 檔案（.md、.markdown）可以預覽'); return; }
+  if (!mdCapable(t)) { notice('只有 Markdown（.md、.markdown）與 SVG 檔案可以預覽'); return; }
   setMdMode(t, mdMode(t) === 'preview' ? (t.md.back || 'edit') : 'preview');
 }
 
@@ -1715,7 +1863,7 @@ async function saveState() {
   const a = activeTab();
   const state = {
     expanded: [...st.tree.expanded],
-    tabs: st.tabs.filter((t) => t.kind === 'file' && t.file && relOf(t.file) !== null && !t.preview).map((t) => relOf(t.file)),
+    tabs: st.tabs.filter((t) => (t.kind === 'file' || t.kind === 'image') && t.file && relOf(t.file) !== null && !t.preview).map((t) => relOf(t.file)),
     active: a && a.file ? relOf(a.file) : null,
     side: st.side,
     // 只記專案裡的檔案（相對路徑），最多 200 筆
@@ -2567,6 +2715,7 @@ async function afterDiskChange(changed) {
     } catch { /* 檔案讀不到時留給下次檢查 */ }
   }
   for (const t of st.tabs) if ((t.kind === 'diff' || t.kind === 'history') && set.has(t.entry.file)) t.view.onFileChanged();
+  for (const t of st.tabs) if (t.kind === 'image' && set.has(t.file)) t.view.load();
   st.fileList = null;
   await loadTree();
   renderTabs();
@@ -3535,7 +3684,7 @@ const KEY_COMMANDS = [
   { id: 'columnMode', group: '多游標與列編輯', title: '切換列選取模式', mac: [], win: [], run: () => toggleColumnMode() },
   { id: 'insertSequence', group: '多游標與列編輯', title: '在每個游標插入數字序列…', mac: [], win: [], editor: true, run: () => insertSequence() },
   { id: 'shareFile', group: '其他', title: '分享目前檔案給其他工具（Markdown、CSV、JSON）', mac: [], win: [], run: () => { const t = codeTab(); return t ? shareFile(t.file) : notice('請先開啟檔案'); } },
-  { id: 'toggleMdPreview', group: '其他', title: '切換 Markdown 預覽', mac: ['Mod+Shift+V'], win: ['Mod+Shift+V'], run: () => toggleMdPreview() },
+  { id: 'toggleMdPreview', group: '其他', title: '切換 Markdown／SVG 預覽', mac: ['Mod+Shift+V'], win: ['Mod+Shift+V'], run: () => toggleMdPreview() },
   { id: 'shareProject', group: '其他', title: '分享專案給其他工具…', mac: [], win: [], run: () => shareProject() },
   { id: 'openTerminal', group: '其他', title: '在終端機開啟專案', mac: ['Mod+Shift+C'], win: ['Mod+Shift+C'], run: () => openTerminalAt('') },
   { id: 'keybindings', group: '其他', title: '鍵盤快捷鍵', mac: ['Mod+K'], win: ['Mod+K'], run: () => openKeysPanel() },

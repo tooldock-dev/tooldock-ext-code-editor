@@ -1325,6 +1325,15 @@
     return [];
   }
 
+  /* ───────────── 圖片分頁 ───────────── */
+
+  /** 以圖片分頁開啟的副檔名（SVG 是文字，以編輯器開啟並可切換預覽） */
+  const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'avif'];
+  const isImageName = (name) => {
+    const m = /\.([a-z0-9]+)$/i.exec(String(name || ''));
+    return !!m && IMAGE_EXTS.includes(m[1].toLowerCase());
+  };
+
   /* ───────────── 分享專案（git-tool.project） ───────────── */
 
   /** 程式碼編輯器自己的擴充 id：分享時不列出自己 */
@@ -1363,7 +1372,7 @@
   }
 
   return {
-    shareProjectMenu, projectPayload,
+    shareProjectMenu, projectPayload, IMAGE_EXTS, isImageName,
     LANGS, LANG_NAME, langFor, lineComment, escapeHtml, splitHtmlLines, cursorInfo, lineStart, lineRange,
     indent, newline, toggleComment, toLines, diffLines, sideBySide, unified, fold, diffStats,
     hunks, revertHunk, sameHunk,
