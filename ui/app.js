@@ -1900,10 +1900,28 @@ const ICONS = {
 };
 const iconFor = (name) => ICONS[(name.split('.').pop() || '').toLowerCase()] || '📄';
 
-async function loadDir(rel) {
-  const list = await td.invoke('listDir', { id: st.pid, rel });
-  st.tree.kids.set(rel, list);
-  return list;
+// 讀取中的資料夾：同一個資料夾只送一次請求；列上顯示轉圈，讀超過 0.3 秒時狀態列也提示，
+// 檔案多或後端正忙（建立索引、讀 Git 狀態）時才不會像當機
+const dirLoads = new Map();
+function loadDir(rel) {
+  if (dirLoads.has(rel)) return dirLoads.get(rel);
+  const pid = st.pid;
+  const row = $(`#tree .row[data-rel="${CSS.escape(rel)}"]`);
+  if (row) row.classList.add('loading');
+  const msg = `正在讀取資料夾 ${rel || '專案根目錄'}…`;
+  const slow = setTimeout(() => notice(msg), 300);
+  const p = td.invoke('listDir', { id: pid, rel }).then((list) => {
+    if (st.pid === pid) st.tree.kids.set(rel, list);
+    return list;
+  }).finally(() => {
+    clearTimeout(slow);
+    if (dirLoads.get(rel) === p) dirLoads.delete(rel);
+    const r = $(`#tree .row[data-rel="${CSS.escape(rel)}"]`);
+    if (r) r.classList.remove('loading');
+    if ($('#stNotice').textContent === msg) notice('');
+  });
+  dirLoads.set(rel, p);
+  return p;
 }
 
 async function loadTree() {
@@ -1943,7 +1961,7 @@ function renderTree() {
       const open = e.dir && st.tree.expanded.has(e.rel);
       const g = e.dir ? st.gitDirs.get(e.rel) : st.gitMap.get(e.rel);
       const deco = !g ? '' : e.dir ? `<span class="dot g-${esc(g)}"></span>` : `<span class="gs g-${esc(g)}">${g === '?' ? 'U' : esc(g)}</span>`;
-      rows.push(`<div class="row${e.rel === st.tree.sel ? ' sel' : ''}${e.link ? ' link' : ''}" data-rel="${esc(e.rel)}" data-dir="${e.dir ? 1 : ''}" style="padding-left:${depth * 12 + 6}px">`
+      rows.push(`<div class="row${e.rel === st.tree.sel ? ' sel' : ''}${e.link ? ' link' : ''}${e.dir && dirLoads.has(e.rel) ? ' loading' : ''}" data-rel="${esc(e.rel)}" data-dir="${e.dir ? 1 : ''}" style="padding-left:${depth * 12 + 6}px">`
         + `<span class="tw">${e.dir ? (open ? '▾' : '▸') : ''}</span><span class="ic">${e.dir ? (open ? '📂' : '📁') : iconFor(e.name)}</span>`
         + `<span class="nm${g && !e.dir ? ` g-${esc(g)}` : ''}">${esc(e.name)}</span>${deco}</div>`);
       if (open) walk(e.rel, depth + 1);
@@ -1962,7 +1980,16 @@ function markTreeSel() {
 async function toggleDir(rel, open = !st.tree.expanded.has(rel)) {
   if (open) {
     st.tree.expanded.add(rel);
-    if (!st.tree.kids.has(rel)) await loadDir(rel);
+    if (!st.tree.kids.has(rel)) {
+      // 先把箭頭轉成展開，讓使用者知道點到了；內容讀好再畫出來
+      const row = $(`#tree .row[data-rel="${CSS.escape(rel)}"]`);
+      if (row) { $('.tw', row).textContent = '▾'; $('.ic', row).textContent = '📂'; }
+      try { await loadDir(rel); } catch (err) {
+        st.tree.expanded.delete(rel);
+        renderTree();
+        throw new Error(`無法讀取資料夾 ${rel}：${err && err.message ? err.message : err}`);
+      }
+    }
   } else st.tree.expanded.delete(rel);
   renderTree();
   saveStateSoon();

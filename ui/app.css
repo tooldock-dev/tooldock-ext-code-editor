@@ -85,6 +85,9 @@ button.sm { min-height: 24px; padding: 0 8px; font-size: 12px; }
 .row .gs { margin-left: auto; padding-left: 6px; font-size: 11px; font-weight: 600; font-family: var(--mono); }
 .row .dot { margin-left: auto; width: 6px; height: 6px; border-radius: 50%; flex: none; }
 .row.link .nm { font-style: italic; }
+.row.loading { cursor: progress; }
+.row.loading .tw { font-size: 0; }
+.row.loading .tw::after { content: ''; display: inline-block; width: 8px; height: 8px; border: 1.5px solid var(--fg-faint); border-top-color: transparent; border-radius: 50%; animation: busy-spin .7s linear infinite; vertical-align: middle; }
 .g-M { color: var(--git-m); } .g-A, .g-\? { color: var(--git-a); } .g-D { color: var(--git-d); text-decoration: line-through; } .g-U { color: var(--git-u); } .g-R, .g-C, .g-T { color: var(--git-r); }
 .gs.g-D, .dot.g-D { text-decoration: none; }
 .dot.g-M { background: var(--git-m); } .dot.g-A, .dot.g-\? { background: var(--git-a); } .dot.g-D, .dot.g-U { background: var(--git-d); } .dot.g-R, .dot.g-C, .dot.g-T { background: var(--git-r); }
