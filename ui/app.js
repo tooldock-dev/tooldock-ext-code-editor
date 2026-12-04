@@ -1726,12 +1726,13 @@ function toggleMdPreview() {
 }
 
 function updateMdBar() {
+  updateMdTools();
   const bar = $('#mdBar');
   const t = activeTab();
   bar.hidden = !mdCapable(t);
   if (bar.hidden) return;
   const mode = mdMode(t);
-  for (const b of $$('button', bar)) b.classList.toggle('on', b.dataset.md === mode);
+  for (const b of $('button', bar)) b.classList.toggle('on', b.dataset.md === mode);
 }
 
 /** 分割模式的分隔線：拖曳調整左右比例（20%～80%），記住上次的位置 */
@@ -1760,7 +1761,68 @@ function startMdSplit(e) {
 function initMdBar() {
   const sp = store.get('mdSplit', '');
   if (sp) $('#stage').style.setProperty('--md-split', sp);
-  for (const b of $$('#mdBar button')) b.onclick = () => setMdMode(activeTab(), b.dataset.md);
+  for (const b of $('#mdBar button')) b.onclick = () => setMdMode(activeTab(), b.dataset.md);
+  initMdTools();
+}
+
+/* ───────────── Markdown 編輯工具列 ───────────── */
+
+const MD_KEYS = { bold: 'Mod+B', italic: 'Mod+I' };
+const MD_ICONS = {
+  bold: '<b>B</b>', italic: '<i>I</i>', strike: '<s>S</s>', code: '&lt;/&gt;', ul: '•≡', ol: '1.', task: '☑', quote: '❝',
+  link: '🔗', image: '🖼', table: '⊞', codeblock: '{ }', hr: '―', pagebreak: '⤓',
+};
+const MD_GROUP_END = new Set(['code', 'quote']); // 這些按鈕後面加分隔線
+const mdCmdId = (cmd) => `md${cmd[0].toUpperCase()}${cmd.slice(1)}`;
+/** 作用中分頁是 Markdown，且在編輯或分割模式 */
+const mdEditable = (t) => !!t && mdKind(t) === 'md' && mdMode(t) !== 'preview';
+
+/** 工具列與快捷鍵：對目前的選取套用 Markdown 格式（一次動作一次復原） */
+function mdFormatAtCaret(cmd) {
+  const t = codeTab();
+  if (!t || mdKind(t) !== 'md') return;
+  if (mdMode(t) === 'preview') { notice('請切換到編輯或分割模式'); return; }
+  const ta = t.view.ta;
+  if (ta.readOnly) return;
+  applyEdit(t.view, C.mdFormat(ta.value, ta.selectionStart, ta.selectionEnd, cmd));
+}
+
+function initMdTools() {
+  const bar = $('#mdTools');
+  const heads = [1, 2, 3, 4, 5, 6].map((n) => `<option value="h${n}">標題 ${n}</option>`).join('');
+  bar.innerHTML = `<select class="md-h" title="標題"><option value="">標題</option>${heads}</select><span class="sep"></span>`
+    + C.MD_TOOLS.map(([cmd]) => `<button class="ib sm" data-md-cmd="${cmd}">${MD_ICONS[cmd] || esc(cmd)}</button>${MD_GROUP_END.has(cmd) ? '<span class="sep"></span>' : ''}`).join('');
+  // mousedown 擋掉預設動作，編輯區才不會失去焦點與選取
+  bar.addEventListener('mousedown', (e) => { if (e.target.closest('button')) e.preventDefault(); });
+  bar.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-md-cmd]');
+    if (b && !b.disabled) mdFormatAtCaret(b.dataset.mdCmd);
+  });
+  const sel = $('.md-h', bar);
+  sel.addEventListener('change', () => {
+    const v = sel.value;
+    sel.value = '';
+    if (v) mdFormatAtCaret(v);
+  });
+  refreshMdToolTitles();
+}
+
+function refreshMdToolTitles() {
+  const title = (id, text) => (keyLabel(id) ? `${text}（${keyLabel(id)}）` : text);
+  for (const b of $('#mdTools button[data-md-cmd]')) {
+    const cmd = b.dataset.mdCmd;
+    b.title = title(mdCmdId(cmd), (C.MD_TOOLS.find(([c]) => c === cmd) || [])[1] || cmd);
+  }
+}
+
+function updateMdTools() {
+  const bar = $('#mdTools');
+  const t = activeTab();
+  bar.hidden = !mdEditable(t);
+  if (bar.hidden) return;
+  const ro = !!t.view.ta.readOnly;
+  for (const el of $('button, select', bar)) el.disabled = ro;
+  bar.title = ro ? '唯讀檔案，無法編輯' : '';
 }
 
 /* ───────────── 分享專案給其他工具（git-tool.project） ───────────── */
@@ -3728,6 +3790,11 @@ const KEY_COMMANDS = [
   { id: 'columnRight', group: '多游標與列編輯', title: '列選取：往右延伸', mac: ['Mod+Alt+Shift+Right'], win: ['Mod+Alt+Shift+Right'], editor: true, run: () => columnSelect('Right') },
   { id: 'columnMode', group: '多游標與列編輯', title: '切換列選取模式', mac: [], win: [], run: () => toggleColumnMode() },
   { id: 'insertSequence', group: '多游標與列編輯', title: '在每個游標插入數字序列…', mac: [], win: [], editor: true, run: () => insertSequence() },
+  ...[1, 2, 3, 4, 5, 6].map((n) => ({ id: `mdH${n}`, group: 'Markdown', title: `標題 ${n}`, mac: [], win: [], editor: true, when: () => mdEditable(codeTab()), run: () => mdFormatAtCaret(`h${n}`) })),
+  ...C.MD_TOOLS.map(([cmd, title]) => ({
+    id: mdCmdId(cmd), group: 'Markdown', title, mac: MD_KEYS[cmd] ? [MD_KEYS[cmd]] : [], win: MD_KEYS[cmd] ? [MD_KEYS[cmd]] : [],
+    editor: true, when: () => mdEditable(codeTab()), run: () => mdFormatAtCaret(cmd),
+  })),
   { id: 'shareFile', group: '其他', title: '分享目前檔案給其他工具（Markdown、CSV、JSON）', mac: [], win: [], run: () => { const t = codeTab(); return t ? shareFile(t.file) : notice('請先開啟檔案'); } },
   { id: 'toggleMdPreview', group: '其他', title: '切換 Markdown／SVG 預覽', mac: ['Mod+Shift+V'], win: ['Mod+Shift+V'], run: () => toggleMdPreview() },
   { id: 'shareProject', group: '其他', title: '分享專案給其他工具…', mac: [], win: [], run: () => shareProject() },
@@ -3773,6 +3840,7 @@ function refreshKeyLabels() {
   $('#findPrev').title = `上一個（Shift+Enter${keyLabel('findPrev') ? `、${keyLabel('findPrev')}` : ''}）`;
   $('#stKeys').title = `鍵盤快捷鍵${keyLabel('keybindings') ? `（${keyLabel('keybindings')}）` : ''}`;
   $('#termBtn').title = `在終端機開啟專案${keyLabel('openTerminal') ? `（${keyLabel('openTerminal')}）` : ''}`;
+  refreshMdToolTitles();
   $('#mdBar').title = `Markdown 顯示模式${keyLabel('toggleMdPreview') ? `（${keyLabel('toggleMdPreview')} 切換預覽）` : ''}`;
   const shown = [['quickOpen', 'save'], ['find', 'gotoLine'], ['toggleComment', null], ['searchProject', 'replaceProject'], ['definition', 'navBack'], ['keybindings', null]];
   const cell = (id) => (id ? `<td>${esc(keyLabel(id) || '—')}</td><td>${esc(KEY_BY_ID[id].title)}</td>` : '<td></td><td></td>');
@@ -3786,6 +3854,7 @@ function dispatchKey(e) {
   const id = combo && keys.map && keys.map.index.get(combo);
   if (!id) return false;
   const c = KEY_BY_ID[id];
+  if (c.when && !c.when()) return false;
   if (c.editor) {
     const t = codeTab();
     if (!t || document.activeElement !== t.view.ta) return false;

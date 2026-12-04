@@ -6,6 +6,13 @@
 #mdBar { align-self: center; flex: none; margin: 0 8px; }
 #mdBar[hidden] { display: none; }
 
+/* 編輯工具列：Markdown 分頁的編輯／分割模式 */
+#mdTools { display: flex; align-items: center; gap: 2px; flex: none; padding: 3px 8px; background: var(--bg-elevated); border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
+#mdTools[hidden] { display: none; }
+#mdTools .ib { min-width: 26px; font-size: 13px; }
+#mdTools .md-h { min-height: 24px; padding: 0 4px; font-size: 12px; }
+#mdTools .sep { flex: none; width: 1px; height: 16px; margin: 0 4px; background: var(--border); }
+
 /* 分割：程式碼在左，預覽在右，比例由 --md-split 決定 */
 #stage > .view.md-left { right: calc(100% - var(--md-split, 50%)); }
 #stage > .md-pane { position: absolute; inset: 0; background: var(--bg); }
