@@ -1599,6 +1599,86 @@ function loadMdLib() {
   return mdLib;
 }
 
+/* mermaid：文件裡有 ```mermaid 區塊時才載入（約 5.7 MB），畫成 SVG */
+let mermaidLib = null; // Promise<window.mermaid>
+let mermaidTheme = ''; // 上次 initialize 用的主題
+let mermaidSeq = 0; // render 用的元素 id，避免多張圖、多個分頁互相衝突
+
+function loadMermaid() {
+  if (!mermaidLib) {
+    mermaidLib = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = 'vendor/mermaid.min.js'; // 同 markdown-it：dist/ 不會被打包，複製一份放在 ui/vendor
+      s.onload = () => resolve(window.mermaid);
+      s.onerror = () => { mermaidLib = null; s.remove(); reject(new Error('無法載入 mermaid 圖表元件')); };
+      document.head.append(s);
+    });
+  }
+  return mermaidLib;
+}
+
+/** ToolDock 目前是否為深色主題：看 --bg 的亮度 */
+function isDarkTheme() {
+  const el = document.createElement('div');
+  el.style.cssText = 'position:absolute;visibility:hidden;background:var(--bg)';
+  document.body.append(el);
+  const [r, g, b] = (getComputedStyle(el).backgroundColor.match(/[\d.]+/g) || [255, 255, 255]).map(Number);
+  el.remove();
+  return 0.299 * r + 0.587 * g + 0.114 * b < 128;
+}
+
+/** 把預覽中的 .mermaid-src 畫成圖；結果依「主題＋原始碼」快取在分頁上，打字時只重畫改到的圖 */
+async function renderMermaid(t, m, seq) {
+  const nodes = $$('.mermaid-src', m.doc);
+  if (!nodes.length) return;
+  const stale = () => seq !== m.seq || t.md !== m;
+  let mm;
+  try { mm = await loadMermaid(); } catch (err) {
+    for (const n of nodes) showMermaidError(n, err.message);
+    return;
+  }
+  const theme = isDarkTheme() ? 'dark' : 'default';
+  if (mermaidTheme !== theme) {
+    mm.initialize({ startOnLoad: false, securityLevel: 'strict', theme, suppressErrorRendering: true });
+    mermaidTheme = theme;
+  }
+  if (!m.mermaid) m.mermaid = new Map();
+  const used = new Set();
+  for (const n of nodes) {
+    if (stale()) return;
+    const src = n.textContent;
+    const key = `${theme}\n${src}`;
+    used.add(key);
+    let r = m.mermaid.get(key);
+    if (!r) {
+      const id = `mmd-${++mermaidSeq}`;
+      try { r = { svg: (await mm.render(id, src)).svg }; } catch (err) {
+        r = { error: (err && err.message) || String(err) };
+        for (const x of [id, `d${id}`]) { const el = document.getElementById(x); if (el) el.remove(); } // 畫失敗時 mermaid 可能留下暫存元素
+      }
+      m.mermaid.set(key, r);
+    }
+    if (stale() || !n.isConnected) return;
+    if (r.error) { showMermaidError(n, r.error); continue; }
+    const div = document.createElement('div');
+    div.className = 'mermaid-svg';
+    if (n.dataset.line) div.dataset.line = n.dataset.line;
+    div.innerHTML = r.svg;
+    // mermaid 預設縮小到內文寬度（字會太小）；改用原尺寸，太寬時由預覽區左右捲動
+    const svg = $('svg', div);
+    const natural = svg && parseFloat(svg.style.maxWidth);
+    if (natural) { svg.removeAttribute('width'); svg.style.width = `${natural}px`; svg.style.maxWidth = 'none'; }
+    n.replaceWith(div);
+  }
+  for (const k of [...m.mermaid.keys()]) if (!used.has(k)) m.mermaid.delete(k);
+}
+
+function showMermaidError(n, message) {
+  const src = n.textContent;
+  n.className = 'mermaid-err';
+  n.innerHTML = `<div class="t">mermaid 圖表有誤：${esc(message)}</div><pre>${esc(src)}</pre>`;
+}
+
 function createMd(t) {
   const el = document.createElement('div');
   el.className = 'md-pane';
@@ -1650,6 +1730,7 @@ async function renderMd(t) {
   m.doc.innerHTML = r.render(text);
   m.rendered = text;
   for (const img of $$('img[data-local]', m.doc)) loadMdImage(t, img);
+  await renderMermaid(t, m, seq);
 }
 
 /** SVG 預覽：用 <img> 顯示目前的內容（含未儲存的修改） */

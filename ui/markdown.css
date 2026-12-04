@@ -103,3 +103,11 @@
 .textLayer br::selection { background: transparent; }
 .textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
 .textLayer.selecting .endOfContent { top: 0; }
+
+/* mermaid 圖表：載入前顯示原始碼；畫好的圖用原尺寸，太寬時由預覽區左右捲動 */
+.md-doc .mermaid-src { margin: 0 0 1em; padding: 12px 14px; white-space: pre; color: var(--fg-muted); font-family: var(--mono, ui-monospace, Consolas, monospace); font-size: .88em; border: 1px dashed var(--border-strong); border-radius: 6px; }
+.md-doc .mermaid-svg { margin: 0 0 1em; text-align: center; }
+.md-doc .mermaid-svg svg { display: inline-block; height: auto; }
+.md-doc .mermaid-err { margin: 0 0 1em; padding: 8px 12px; border: 1px solid var(--git-d); border-radius: 6px; }
+.md-doc .mermaid-err .t { margin-bottom: 6px; color: var(--git-d); font-size: 12px; }
+.md-doc .mermaid-err pre { margin: 0; }

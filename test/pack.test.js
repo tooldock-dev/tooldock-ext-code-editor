@@ -29,6 +29,7 @@ test('打包內容：畫面執行時載入的檔案都會打包', () => {
   for (const f of [
     'node_modules/highlight.js/es/languages/javascript.js',
     'node_modules/pdfjs-dist/build/pdf.worker.min.mjs',
+    'ui/vendor/mermaid.min.js',
   ]) assert.ok(packed.has(f), `${f} 沒有被打包`);
   for (const d of ['cmaps/', 'standard_fonts/']) {
     assert.ok([...packed].some((f) => f.startsWith(`node_modules/pdfjs-dist/${d}`)), `pdfjs-dist/${d} 沒有被打包`);
@@ -39,4 +40,10 @@ test('打包內容：ui/vendor/markdown-it.min.js 與安裝的 markdown-it 版�
   const vendored = fs.readFileSync(path.join(root, 'ui/vendor/markdown-it.min.js'));
   const installed = fs.readFileSync(require.resolve('markdown-it/dist/markdown-it.min.js'));
   assert.ok(vendored.equals(installed), 'markdown-it 升級後請執行 npm run vendor 更新 ui/vendor/markdown-it.min.js');
+});
+
+test('打包內容：ui/vendor/mermaid.min.js 與安裝的 mermaid 版本一致', () => {
+  const vendored = fs.readFileSync(path.join(root, 'ui/vendor/mermaid.min.js'));
+  const installed = fs.readFileSync(require.resolve('mermaid/dist/mermaid.min.js'));
+  assert.ok(vendored.equals(installed), 'mermaid 升級後請執行 npm run vendor 更新 ui/vendor/mermaid.min.js');
 });

@@ -65,6 +65,9 @@
    * 建立解析器。highlight(code, lang) 回傳上色後的 HTML，認不出的語言回傳空字串。
    * 回傳的物件有 render(text) 與 fenceLangs(text)。
    */
+  /** 程式碼區塊的語言（小寫） */
+  const fenceLang = (t) => String(t.info || '').trim().split(/\s+/)[0].toLowerCase();
+
   function create(MarkdownIt, { highlight } = {}) {
     const md = new MarkdownIt({
       html: false,
@@ -78,6 +81,14 @@
 
     md.renderer.rules.pagebreak = (toks, idx, opts, env, slf) => `<div class="page-break"${slf.renderAttrs(toks[idx])}></div>\n`;
     md.renderer.rules.task_checkbox = (toks, idx) => `<input type="checkbox" disabled${toks[idx].meta.checked ? ' checked' : ''}> `;
+
+    // mermaid：輸出放原始碼的佔位 div，由畫面載入 mermaid 後畫成 SVG
+    const fence = md.renderer.rules.fence;
+    md.renderer.rules.fence = (toks, idx, opts, env, slf) => {
+      const t = toks[idx];
+      if (fenceLang(t) === 'mermaid') return `<div class="mermaid-src"${slf.renderAttrs(t)}>${md.utils.escapeHtml(t.content)}</div>\n`;
+      return fence(toks, idx, opts, env, slf);
+    };
 
     const image = md.renderer.rules.image;
     md.renderer.rules.image = (toks, idx, opts, env, slf) => {
@@ -97,8 +108,8 @@
         const out = [];
         for (const t of md.parse(String(text || ''), {})) {
           if (t.type !== 'fence') continue;
-          const lang = String(t.info || '').trim().split(/\s+/)[0].toLowerCase();
-          if (lang && !out.includes(lang)) out.push(lang);
+          const lang = fenceLang(t);
+          if (lang && lang !== 'mermaid' && !out.includes(lang)) out.push(lang);
         }
         return out;
       },

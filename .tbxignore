@@ -24,3 +24,4 @@ node_modules/pdfjs-dist/webpack.mjs
 node_modules/pdfjs-dist/*.md
 # pdfjs-dist 的選用相依：只有在 Node 裡繪製 PDF 才用到，畫面不需要
 node_modules/@napi-rs/
+scripts/

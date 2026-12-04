@@ -75,3 +75,24 @@ test('Markdown 預覽：isMarkdown 依副檔名判斷', () => {
   assert.equal(R.isMarkdown('a.txt'), false);
   assert.equal(R.isMarkdown(null), false);
 });
+
+test('mermaid 區塊：輸出佔位 div，不當成程式碼上色', () => {
+  const html = render('```mermaid\ngraph TD\nA-->B\n```\n', { highlight: () => '<span>x</span>' });
+  assert.match(html, /<div class="mermaid-src"[^>]*>graph TD\nA--&gt;B\n<\/div>/);
+  assert.ok(!/<pre/.test(html), html);
+});
+
+test('mermaid 區塊：原始碼跳脫', () => {
+  const html = render('```mermaid\n<script>x</script>\n```\n');
+  assert.match(html, /&lt;script&gt;x&lt;\/script&gt;/);
+  assert.ok(!/<script/.test(html), html);
+});
+
+test('mermaid 區塊：保留行號（分割模式捲動對齊用）', () => {
+  const html = render('# t\n\n```mermaid\ngraph TD\n```\n');
+  assert.match(html, /<div class="mermaid-src" data-line="3">/);
+});
+
+test('fenceLangs 不含 mermaid（不需要載入語法上色）', () => {
+  assert.deepEqual(R.create(MarkdownIt).fenceLangs('```mermaid\na\n```\n```js\nb\n```\n'), ['js']);
+});
