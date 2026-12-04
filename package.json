@@ -1,6 +1,6 @@
 {
   "name": "code-editor",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "程式碼編輯器：專案檔案樹、語法高亮、多游標與列編輯、跳到定義、反編譯、跨檔案搜尋取代、Git 異動清單、差異比對、還原與檔案歷史",
   "main": "backend/index.js",
   "private": true,
@@ -102,7 +102,7 @@
         },
         "codeEditor.searchExclude": {
           "type": "string",
-          "default": "Pods, DerivedData, .expo, .next, .nuxt, .gradle, .dart_tool, .venv, venv, bower_components, coverage, *.min.js, *.min.css, *.map",
+          "default": "Pods, DerivedData, .build, .expo, .next, .nuxt, .gradle, .dart_tool, .venv, venv, bower_components, coverage, *.min.js, *.min.css, *.map",
           "title": "搜尋排除",
           "description": "跨檔案搜尋與跳到定義不看的檔案或資料夾（檔案樹照常顯示）。逗號分隔，語法同 .gitignore：名稱比對任何一層，含 / 的路徑從專案根目錄算起（例如 docs/build）"
         },
