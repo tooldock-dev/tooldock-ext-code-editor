@@ -21,17 +21,29 @@ function excluder(spec) {
 
 /** target 是否在 root 底下（含 root 本身） */
 function inside(root, target) {
-  const r = fs.realpathSync(root);
+  return insideReal(fs.realpathSync(root), target);
+}
+
+/** 同 inside，但 root 已經是 realpath（大量檢查時省去每次重算） */
+function insideReal(r, target) {
   let t;
   try { t = fs.realpathSync(target); } catch { t = path.join(fs.realpathSync(path.dirname(target)), path.basename(target)); }
   return t === r || t.startsWith(r + path.sep);
 }
 
-function resolveIn(root, rel = '') {
+/** 回傳 (rel) => 絕對路徑，檢查規則同 resolveIn；專案根目錄的 realpath 只算一次 */
+function resolver(root) {
   if (typeof root !== 'string' || !path.isAbsolute(root)) throw new Error('專案路徑不正確');
-  const target = path.resolve(root, String(rel || ''));
-  if (!inside(root, target)) throw new Error('路徑不在專案資料夾內');
-  return target;
+  const r = fs.realpathSync(root);
+  return (rel = '') => {
+    const target = path.resolve(root, String(rel || ''));
+    if (!insideReal(r, target)) throw new Error('路徑不在專案資料夾內');
+    return target;
+  };
+}
+
+function resolveIn(root, rel = '') {
+  return resolver(root)(rel);
 }
 
 const collator = new Intl.Collator('zh-Hant', { numeric: true, sensitivity: 'base' });
@@ -203,5 +215,5 @@ function rename(root, rel, name) {
 }
 
 module.exports = {
-  excluder, inside, resolveIn, listDir, listFiles, onChange, notifyChange, decodeText, readText, encodeText, writeAtomic, writeText, create, rename, isBinary, toRel, MAX_OPEN,
+  excluder, inside, resolver, resolveIn, listDir, listFiles, onChange, notifyChange, decodeText, readText, encodeText, writeAtomic, writeText, create, rename, isBinary, toRel, MAX_OPEN,
 };

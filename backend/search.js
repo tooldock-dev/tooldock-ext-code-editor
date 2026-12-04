@@ -15,20 +15,71 @@ const MAX_FILE = 10 * 1024 * 1024; // 超過就不搜尋
 const MAX_MATCHES = 20000; // 全部檔案合計最多列出的筆數
 const MAX_SEARCH_FILES = 100000;
 
+const HEAD = 8000; // 判斷二進位檔讀取的前段大小（與 files.isBinary 相同）
+
+/** 一看副檔名就知道是二進位的檔案，不必開檔（全部小寫比對） */
+const BINARY_EXT = new Set([
+  'png', 'jpg', 'jpeg', 'gif', 'bmp', 'ico', 'icns', 'webp', 'tif', 'tiff', 'psd', 'heic',
+  'pdf', 'zip', 'gz', 'tgz', 'bz2', 'xz', '7z', 'rar', 'jar', 'war', 'ear', 'aar', 'apk', 'ipa', 'dmg', 'iso',
+  'class', 'o', 'obj', 'a', 'lib', 'so', 'dylib', 'dll', 'exe', 'pcm', 'swiftmodule', 'pyc', 'pyo', 'wasm',
+  'mp3', 'mp4', 'm4a', 'mov', 'avi', 'mkv', 'wav', 'flac', 'ogg', 'webm',
+  'ttf', 'otf', 'woff', 'woff2', 'eot', 'sqlite', 'sqlite3', 'jks', 'keystore', 'p12',
+]);
+
+const binaryExt = (rel) => {
+  const dot = rel.lastIndexOf('.');
+  return dot > rel.lastIndexOf('/') + 1 && BINARY_EXT.has(rel.slice(dot + 1).toLowerCase());
+};
+
 let current = 0;
 
 const tick = () => new Promise((r) => setImmediate(r));
 
+/** 從 fd 的 pos 位置讀滿 len 個位元組到 buf[at..]；遇到檔尾提早結束，回傳實際讀到的數量 */
+function readInto(fd, buf, at, len, pos) {
+  let n = 0;
+  while (n < len) {
+    const k = fs.readSync(fd, buf, at + n, len - n, pos + n);
+    if (!k) break;
+    n += k;
+  }
+  return n;
+}
+
+/**
+ * 讀出要搜尋的檔案內容：先讀前 8 KB 判斷是不是二進位檔，是文字檔才讀完整個檔案，
+ * 避免把沒被忽略的建置產物、圖片整個讀進來。回傳 { buf, mtime } 或略過原因 { skip }。
+ */
+function readCandidate(abs) {
+  let fd;
+  try { fd = fs.openSync(abs, 'r'); } catch { return { skip: 'missing' }; }
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return { skip: 'missing' };
+    if (st.size > MAX_FILE) return { skip: 'large' };
+    const head = Buffer.allocUnsafe(Math.min(HEAD, st.size));
+    const h = readInto(fd, head, 0, head.length, 0);
+    // UTF-16 有 BOM 的檔案本來就有 NUL，交給 decodeText 判斷
+    const utf16 = h >= 2 && ((head[0] === 0xff && head[1] === 0xfe) || (head[0] === 0xfe && head[1] === 0xff));
+    if (!utf16 && files.isBinary(head.subarray(0, h))) return { skip: 'binary' };
+    if (h < head.length || st.size <= HEAD) return { buf: head.subarray(0, h), mtime: st.mtimeMs };
+    const buf = Buffer.allocUnsafe(st.size);
+    head.copy(buf, 0, 0, h);
+    const n = h + readInto(fd, buf, h, st.size - h, h);
+    return { buf: buf.subarray(0, n), mtime: st.mtimeMs };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /** 單一檔案：回傳 { matches, truncated, readOnly } 或略過原因 { skip } */
 function searchFile(abs, re, opts, limit) {
-  let st;
-  try { st = fs.statSync(abs); } catch { return { skip: 'missing' }; }
-  if (!st.isFile()) return { skip: 'missing' };
-  if (st.size > MAX_FILE) return { skip: 'large' };
-  const doc = files.decodeText(fs.readFileSync(abs));
+  const got = readCandidate(abs);
+  if (got.skip) return got;
+  const doc = files.decodeText(got.buf);
   if (doc.binary) return { skip: 'binary' };
   const r = C.findInText(doc.text, re, { limit, groups: !!opts.regex });
-  return { ...r, mtime: st.mtimeMs, readOnly: doc.readOnly ? doc.encoding : '' };
+  return { ...r, mtime: got.mtime, readOnly: doc.readOnly ? doc.encoding : '' };
 }
 
 /**
@@ -60,6 +111,7 @@ async function search(root, opts, scopeArg) {
   let total = 0;
   let searched = 0;
   let truncated = false;
+  const resolve = files.resolver(root);
   for (let i = 0; i < list.length; i++) {
     if (i % 40 === 39) {
       await tick();
@@ -67,8 +119,9 @@ async function search(root, opts, scopeArg) {
     }
     const rel = list[i];
     if (skipSet.has(rel) || (!opts.only && !keep(rel))) continue;
+    if (binaryExt(rel)) { skipped.binary++; continue; }
     let abs;
-    try { abs = files.resolveIn(root, rel); } catch { continue; }
+    try { abs = resolve(rel); } catch { continue; }
     let r;
     try { r = searchFile(abs, re, opts, MAX_MATCHES - total); } catch { continue; }
     if (r.skip) { if (skipped[r.skip] !== undefined) skipped[r.skip]++; continue; }

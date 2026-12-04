@@ -39,7 +39,23 @@ test('跨檔案搜尋：排除清單、包含／排除樣式、略過二進位�
   assert.deepEqual((await search.search(dir, { query: '' }, '')).files, []);
 }));
 
-test('跨檔案搜尋：新的搜尋開始時，舊的搜尋停止', () => withTmp(async (dir) => {
+test('跨檔案搜尋：先讀前段判斷二進位，文字檔讀完整內容；已知二進位副檔名不開檔', () => withTmp(async (dir) => {
+  write(dir, 'long.txt', `${'x'.repeat(20000)}\nfoo\n`); // 符合處在 8 KB 之後
+  write(dir, 'exact.txt', `${'y'.repeat(7996)}foo\n`); // 剛好 8000 位元組
+  write(dir, 'late-nul.txt', Buffer.concat([Buffer.from(`foo\n${'z'.repeat(9000)}`), Buffer.from([0])])); // NUL 在 8 KB 之後，仍是文字檔
+  write(dir, 'big.dat', Buffer.concat([Buffer.from([0, 1, 2]), Buffer.alloc(50000, 0x66)]));
+  write(dir, 'u16.txt', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('foo\n', 'utf16le')]));
+  write(dir, 'img.PNG', 'foo\n'); // 副檔名是二進位就不搜尋
+  write(dir, 'empty.txt', '');
+  const r = await search.search(dir, { query: 'foo' }, '');
+  assert.deepEqual(r.files.map((f) => f.rel).sort(), ['exact.txt', 'late-nul.txt', 'long.txt', 'u16.txt']);
+  assert.equal(r.skipped.binary, 2);
+  const long = r.files.find((f) => f.rel === 'long.txt').matches[0];
+  assert.deepEqual([long.line, long.col, long.start], [2, 1, 20001]);
+  assert.equal(r.files.find((f) => f.rel === 'u16.txt').readOnly, 'utf-16le');
+}));
+
+test('跨檔案搜尋：新的搜尋開始時，舊的搜尋停止',() => withTmp(async (dir) => {
   for (let i = 0; i < 200; i++) write(dir, `f${i}.txt`, 'hit\n');
   const first = search.search(dir, { query: 'hit' }, '');
   const second = search.search(dir, { query: 'hit' }, '');
