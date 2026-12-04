@@ -1583,7 +1583,8 @@ function loadMdLib() {
   if (!mdLib) {
     mdLib = new Promise((resolve, reject) => {
       const s = document.createElement('script');
-      s.src = '../node_modules/markdown-it/dist/markdown-it.min.js';
+      // 打包工具會排除任何一層的 dist/，所以 markdown-it 複製一份放在 ui/vendor（npm run vendor）
+      s.src = 'vendor/markdown-it.min.js';
       s.onload = () => resolve(MdRender.create(window.markdownit, {
         highlight: (code, lang) => {
           const id = mdLangId(lang);

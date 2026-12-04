@@ -10,7 +10,8 @@
     "validate": "tooldock-ext validate",
     "test": "node --test test/*.test.js",
     "pack": "tooldock-ext pack",
-    "install-local": "tooldock-ext install"
+    "install-local": "tooldock-ext install",
+    "vendor": "node -e \"const fs=require('fs');fs.mkdirSync('ui/vendor',{recursive:true});fs.copyFileSync(require.resolve('markdown-it/dist/markdown-it.min.js'),'ui/vendor/markdown-it.min.js');fs.copyFileSync(require.resolve('markdown-it/LICENSE'),'ui/vendor/markdown-it.LICENSE')\""
   },
   "tooldock": {
     "id": "code-editor",
@@ -144,11 +145,11 @@
   },
   "dependencies": {
     "highlight.js": "^11.12.0",
-    "markdown-it": "^14.3.3",
     "pdfjs-dist": "^6.5.438"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "markdown-it": "^14.3.3",
     "tooldock-cli": "^1.1.0",
     "tooldock-types": "^1.1.0"
   },
