@@ -55,7 +55,50 @@ test('跨檔案搜尋：先讀前段判斷二進位，文字檔讀完整內容�
   assert.equal(r.files.find((f) => f.rel === 'u16.txt').readOnly, 'utf-16le');
 }));
 
-test('跨檔案搜尋：新的搜尋開始時，舊的搜尋停止',() => withTmp(async (dir) => {
+test('跨檔案搜尋：逐步回報結果，回報與最後回傳合起來和一次回傳相同', () => withTmp(async (dir) => {
+  for (let i = 0; i < 300; i++) write(dir, `d${i % 7}/f${i}.txt`, i % 3 ? 'none\n' : 'hit hit\n');
+  const whole = await search.search(dir, { query: 'hit' }, '');
+  const coll = new Intl.Collator('zh-Hant', { numeric: true, sensitivity: 'base' });
+  const byList = (rel) => [rel.split('/')[0], rel.split('/')[1]];
+  assert.deepEqual(whole.files.map((f) => f.rel), [...whole.files.map((f) => f.rel)].sort((a, b) => coll.compare(byList(a)[0], byList(b)[0]) || coll.compare(byList(a)[1], byList(b)[1])), '一次回傳時依檔案清單順序');
+  const events = [];
+  search.tuning.progressMs = 0; // 每讀完一個檔案就回報，確定會有中途的批次
+  let r;
+  try {
+    r = await search.search(dir, { query: 'hit', skip: ['d0/f0.txt'] }, '', (p) => events.push(p));
+  } finally { search.tuning.progressMs = 150; }
+  assert.deepEqual(events[0], { files: [], hidden: [], total: 0, searched: 0 }, '一開始先回報 hidden');
+  assert.ok(events.slice(1).some((e) => e.files.length), '有中途送出的結果');
+  assert.equal(r.streamed, true);
+  const got = [...events.flatMap((e) => e.files), ...r.files].map((f) => f.rel).sort();
+  assert.deepEqual(got, whole.files.map((f) => f.rel).filter((rel) => rel !== 'd0/f0.txt').sort());
+  assert.equal(new Set(got).size, got.length, '同一個檔案不會回報兩次');
+  assert.equal(r.total, whole.total - 2);
+  assert.ok(!r.files.some((f) => 'i' in f) && !events.some((e) => e.files.some((f) => 'i' in f)));
+}));
+
+test('跨檔案搜尋：指到專案外面的符號連結檔案不搜尋，專案內的照常搜尋', { skip: process.platform === 'win32' && '需要建立符號連結的權限' }, () => withTmp(async (dir) => {
+  const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ce-out-')));
+  try {
+    write(outside, 'secret.txt', 'hit\n');
+    write(dir, 'in.txt', 'hit\n');
+    fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(dir, 'out-link.txt'));
+    fs.symlinkSync(path.join(dir, 'in.txt'), path.join(dir, 'in-link.txt'));
+    const r = await search.search(dir, { query: 'hit' }, '');
+    assert.deepEqual(r.files.map((f) => f.rel).sort(), ['in-link.txt', 'in.txt']);
+  } finally { fs.rmSync(outside, { recursive: true, force: true }); }
+}));
+
+test('跨檔案搜尋：逐步回報時被新的搜尋取代就停止回報', () => withTmp(async (dir) => {
+  for (let i = 0; i < 200; i++) write(dir, `f${i}.txt`, 'hit\n');
+  const events = [];
+  const first = search.search(dir, { query: 'hit' }, '', (p) => events.push(p));
+  search.cancel();
+  assert.deepEqual(await first, { canceled: true });
+  assert.ok(events.every((e) => !e.files.length), '取消之後沒有再送出結果');
+}));
+
+test('跨檔案搜尋：新的搜尋開始時，舊的搜尋停止', () => withTmp(async (dir) => {
   for (let i = 0; i < 200; i++) write(dir, `f${i}.txt`, 'hit\n');
   const first = search.search(dir, { query: 'hit' }, '');
   const second = search.search(dir, { query: 'hit' }, '');

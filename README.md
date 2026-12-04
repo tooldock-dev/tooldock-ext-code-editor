@@ -80,7 +80,7 @@ ToolDock 1.4.0 以上可以從擴充商店安裝。ToolDock 1.8.x 曾經內建�
   - 請只反編譯你有權使用的程式。
 - **跨檔案搜尋與取代**（側欄「搜尋」分頁，`⌘⇧F` 搜尋、`⌘⇧H` 取代）：
   - 可區分大小寫、整個字相符、使用規則運算式；「檔案篩選」可以指定要包含或排除的檔案（`*.js, src/`、`test, *.min.js`，支援 `*`、`**`、`{a,b}`）。檔案樹的排除設定也會套用。
-  - 大型專案只搜尋原始碼：略過設定 `codeEditor.searchExclude` 列出的資料夾（預設有 `Pods`、`DerivedData`、`.expo`、`.next`、`.gradle`、`venv`、`*.min.js` 等），以及 git 專案中被 `.gitignore`（含巢狀的 `.gitignore` 與 `.git/info/exclude`）忽略的檔案，這些資料夾整個不會走進去。檔案樹照常顯示它們。「檔案篩選」裡取消勾選「套用搜尋排除設定與 .gitignore」就會連這些檔案一起搜尋。
+  - 大型專案只搜尋原始碼：略過設定 `codeEditor.searchExclude` 列出的資料夾（預設有 `Pods`、`DerivedData`、`.build`（SwiftPM）、`.expo`、`.next`、`.gradle`、`venv`、`*.min.js` 等），以及 git 專案中被 `.gitignore`（含巢狀的 `.gitignore` 與 `.git/info/exclude`）忽略的檔案，這些資料夾整個不會走進去。檔案樹照常顯示它們。「檔案篩選」裡取消勾選「套用搜尋排除設定與 .gitignore」就會連這些檔案一起搜尋。
   - 結果依檔案分組列出每一處的行號與前後文；點一下開啟並選取那一處，方向鍵可以一路瀏覽。檔案樹的資料夾右鍵有「在這個資料夾中搜尋…」。
   - 展開取代後，清單會顯示取代前後的對照（刪除線／新增），**先檢查再取代**：可以逐一取代、取代一個檔案，或勾選後「取代所選」；不想取代的項目取消勾選或從清單移除。
   - 規則運算式的取代字串可以用 `$1`、`$<名稱>`、`$&`，以及 `\n`、`\t`。
@@ -173,7 +173,7 @@ macOS 以 `⌘`、Windows／Linux 以 `Ctrl` 表示。都可以在「鍵盤快�
 | `codeEditor.insertSpaces` | true | 按 Tab 時插入空白 |
 | `codeEditor.wordWrap` | false | 自動換行 |
 | `codeEditor.exclude` | `node_modules, .git, .svn, .hg, .DS_Store, Thumbs.db, __pycache__` | 檔案樹排除，逗號分隔，可用 `*` |
-| `codeEditor.searchExclude` | `Pods, DerivedData, .expo, .next, .nuxt, .gradle, .dart_tool, .venv, venv, bower_components, coverage, *.min.js, *.min.css, *.map` | 跨檔案搜尋與跳到定義不看的檔案或資料夾，逗號分隔，語法同 `.gitignore`（名稱比對任何一層，含 `/` 的路徑從專案根目錄算起） |
+| `codeEditor.searchExclude` | `Pods, DerivedData, .build, .expo, .next, .nuxt, .gradle, .dart_tool, .venv, venv, bower_components, coverage, *.min.js, *.min.css, *.map` | 跨檔案搜尋與跳到定義不看的檔案或資料夾，逗號分隔，語法同 `.gitignore`（名稱比對任何一層，含 `/` 的路徑從專案根目錄算起） |
 | `codeEditor.searchUseGitignore` | true | 跨檔案搜尋與跳到定義略過 `.gitignore` 忽略的檔案 |
 | `codeEditor.gitPath` | （空白） | git 執行檔，留空時自動尋找 |
 | `codeEditor.javaPath` | （空白） | 反編譯用的 java 執行檔或 JDK 資料夾，留空時自動尋找；有設定時只用這個路徑 |

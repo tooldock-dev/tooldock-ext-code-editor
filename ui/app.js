@@ -1407,8 +1407,13 @@ async function loadProject(id, state) {
   $('#filter').value = '';
   srch.query = null;
   srch.result = null;
+  srch.stream = null;
   srch.undo = null;
   srch.seq++;
+  if (srch.running) {
+    srch.running = false; // 舊的 runSearch 因 seq 不同不會再重設
+    td.invoke('cancelSearch').catch(() => {});
+  }
   renderSearch();
   renderProjects();
   const s = state !== undefined ? state : await td.invoke('selectProject', st.pid);
@@ -2947,6 +2952,7 @@ const srch = {
   running: false,
   replacing: false, // 取代進行中（避免重複按下）
   seq: 0,
+  stream: null, // 進行中搜尋的 { id, o, re, open }：後端以 searchProgress 事件逐步送來結果
   undo: null, // { id, label }
   sel: -1, // 鍵盤選取的列
 };
@@ -3013,6 +3019,7 @@ async function runSearch() {
   const o = searchOpts();
   const seq = ++srch.seq;
   srch.sel = -1;
+  srch.stream = null; // 之後才到的舊搜尋事件一律不理
   if (!o.query || !st.pid) {
     srch.query = null;
     srch.result = null;
@@ -3036,28 +3043,98 @@ async function runSearch() {
   srch.running = true;
   renderSearchBar();
   const open = openFileTabs();
-  const keep = C.pathFilter(o.include, o.exclude);
+  const stream = `${Date.now().toString(36)}-${seq}`;
+  srch.stream = { id: stream, o, re, open };
   try {
-    const r = await td.invoke('search', { id: st.pid, ...o, skip: [...open.keys()] });
+    const r = await td.invoke('search', { id: st.pid, ...o, skip: [...open.keys()], stream });
     if (seq !== srch.seq || r.canceled) return;
-    const list = [...r.files];
-    let total = r.total;
-    const hidden = new Set(r.hidden || []);
-    for (const [rel, t] of open) {
-      if (!keep(rel) || hidden.has(rel)) continue;
-      const f = searchBuffer(t, rel, re, o.regex);
-      if (f.matches.length) { list.push(f); total += f.matches.length; }
-    }
-    list.sort((a, b) => collator.compare(a.rel, b.rel));
-    srch.query = o;
-    srch.result = { ...r, files: list, total };
+    const res = streamResult(r.hidden);
+    const picked = selectedSearchItem();
+    mergeFound(res, r.files);
+    res.files.sort((a, b) => collator.compare(a.rel, b.rel));
+    if (picked) srch.sel = searchRowOf(picked);
+    const { files: _f, total: _t, streamed: _s, hidden: _h, ...rest } = r;
+    Object.assign(res, rest, { done: true });
   } catch (err) {
-    if (seq === srch.seq) srch.result = { error: err.message };
+    if (seq === srch.seq) { srch.result = { error: err.message }; srch.stream = null; }
   } finally {
     if (seq === srch.seq) {
       srch.running = false;
       renderSearch();
     }
+  }
+}
+
+/**
+ * 這次搜尋累加中的結果；第一次呼叫時建立，並先放入已開啟分頁（以編輯器內容搜尋）的結果。
+ * hidden：後端回報落在排除範圍內的已開啟分頁，不搜尋。
+ */
+function streamResult(hidden) {
+  const s = srch.stream;
+  if (srch.result && srch.result.stream === s.id) return srch.result;
+  const keep = C.pathFilter(s.o.include, s.o.exclude);
+  const hid = new Set(hidden || []);
+  const res = { stream: s.id, files: [], total: 0, seen: new Set() };
+  srch.query = s.o;
+  srch.result = res;
+  const local = [];
+  for (const [rel, t] of s.open) {
+    if (!keep(rel) || hid.has(rel)) continue;
+    const f = searchBuffer(t, rel, s.re, s.o.regex);
+    if (f.matches.length) local.push(f);
+  }
+  mergeFound(res, local);
+  return res;
+}
+
+/**
+ * 加入新找到的檔案（同一個檔案只加一次，所以事件與最後回傳的先後不影響結果）。
+ * 搜尋中只接在後面，畫面和鍵盤選取才不會跳動；搜尋完成時再依路徑排序。
+ */
+function mergeFound(res, list) {
+  for (const f of list || []) {
+    if (res.seen.has(f.rel)) continue;
+    res.seen.add(f.rel);
+    res.files.push(f);
+    res.total += f.matches.length;
+  }
+}
+
+/** 鍵盤選取的列對應的 { f, m }（m 為 null 表示檔案列）；沒有選取回傳 null */
+function selectedSearchItem() {
+  const r = srch.result;
+  const row = srch.sel >= 0 ? $$('#sResults .row')[srch.sel] : null;
+  const f = row && r && r.files ? r.files[Number(row.dataset.f)] : null;
+  if (!f) return null;
+  return { f, m: row.dataset.m !== undefined ? f.matches[Number(row.dataset.m)] || null : null };
+}
+
+/** { f, m } 在目前清單中的列索引（與 renderSearchResults 的列順序相同）；找不到回傳 -1 */
+function searchRowOf({ f: want, m: wantM }) {
+  let row = 0;
+  for (const f of srch.result.files) {
+    if (f === want && !wantM) return row;
+    row++;
+    if (f.collapsed) continue;
+    for (const m of f.matches) {
+      if (f === want && m === wantM) return row;
+      row++;
+    }
+  }
+  return -1;
+}
+
+let progressFrame = 0;
+/** 後端逐步送來的搜尋結果 */
+function onSearchProgress(p) {
+  if (!p || !srch.stream || p.stream !== srch.stream.id) return;
+  const res = streamResult(p.hidden);
+  mergeFound(res, p.files);
+  if (!progressFrame) {
+    progressFrame = requestAnimationFrame(() => {
+      progressFrame = 0;
+      if (srch.result === res) renderSearch();
+    });
   }
 }
 
@@ -3083,7 +3160,9 @@ function renderSearchBar() {
   const r = srch.result;
   if (!st.pid) { bar.innerHTML = ''; return; }
   let msg = '';
-  if (srch.running) msg = '搜尋中…';
+  const partial = srch.running && r && srch.stream && r.stream === srch.stream.id;
+  if (partial) msg = `搜尋中…已在 ${r.files.length.toLocaleString()} 個檔案中找到 ${countAll().toLocaleString()} 筆`;
+  else if (srch.running) msg = '搜尋中…';
   else if (r && r.error) msg = `<span class="err">${esc(r.error)}</span>`;
   else if (r) {
     const n = countAll();
@@ -3099,7 +3178,7 @@ function renderSearchBar() {
   const sel = countSelected();
   let html = msg || acts ? `<div class="sline"><span class="smsg">${msg}</span>${acts}</div>` : '';
   if (srch.showRep && r && r.files && r.files.length) {
-    html += `<div class="sline"><button class="sm" data-sact="replaceSel" ${sel && !srch.replacing ? '' : 'disabled'}>${srch.replacing ? '取代中…' : `取代所選（${sel.toLocaleString()}）`}</button>`
+    html += `<div class="sline"><button class="sm" data-sact="replaceSel" ${sel && !srch.replacing && !srch.running ? '' : 'disabled'}>${srch.replacing ? '取代中…' : `取代所選（${sel.toLocaleString()}）`}</button>`
       + '<button class="ib sm" data-sact="checkAll" title="全選">☑</button><button class="ib sm" data-sact="checkNone" title="全不選">☐</button></div>';
   }
   if (srch.undo) html += `<div class="sline"><button class="secondary sm" data-sact="undo" title="${esc(srch.undo.label)}">↶ 復原上次取代</button><span class="smsg faint">${esc(srch.undo.label)}</span></div>`;
@@ -3140,13 +3219,13 @@ function renderSearchResults() {
       + (f.readOnly ? `<span class="lock" title="${esc(String(f.readOnly).toUpperCase())} 編碼的檔案為唯讀，不能取代">🔒</span>` : '')
       + (dirty.has(f.file) ? '<span class="dmark" title="已開啟且尚未儲存：取代會改在編輯器中，不會寫入硬碟">●</span>' : '')
       + `<span class="cnt">${f.matches.length}</span>`
-      + `<span class="acts">${canRep ? '<button class="ib xs" data-sact="repFile" title="取代這個檔案中勾選的項目">⇄</button>' : ''}<button class="ib xs" data-sact="dismissFile" title="從清單移除">✕</button></span></div>`);
+      + `<span class="acts">${canRep ? `<button class="ib xs" data-sact="repFile" title="取代這個檔案中勾選的項目"${srch.running ? ' disabled' : ''}>⇄</button>` : ''}<button class="ib xs" data-sact="dismissFile" title="從清單移除">✕</button></span></div>`);
     if (f.collapsed) return;
     f.matches.forEach((m, mi) => {
       rows.push(`<div class="row smatch${m.off ? ' off' : ''}${row++ === srch.sel ? ' sel' : ''}" data-f="${fi}" data-m="${mi}" title="第 ${m.line} 行，第 ${m.col} 欄">`
         + (srch.showRep ? `<input type="checkbox" class="sck" ${m.off ? '' : 'checked'} ${f.readOnly ? 'disabled' : ''}>` : '')
         + `<span class="pv">${matchPreview(m, rep)}</span><span class="ln">${m.line}</span>`
-        + `<span class="acts">${canRep ? '<button class="ib xs" data-sact="repOne" title="取代這一處">⇄</button>' : ''}<button class="ib xs" data-sact="dismiss" title="從清單移除">✕</button></span></div>`);
+        + `<span class="acts">${canRep ? `<button class="ib xs" data-sact="repOne" title="取代這一處"${srch.running ? ' disabled' : ''}>⇄</button>` : ''}<button class="ib xs" data-sact="dismiss" title="從清單移除">✕</button></span></div>`);
     });
   });
   box.innerHTML = rows.join('');
@@ -3186,6 +3265,7 @@ function applySpanEdit(view, old, out) {
  */
 async function replaceTargets(targets, opts = {}) {
   if (srch.replacing) { notice('正在取代，請稍候'); return; }
+  if (srch.running) { notice('搜尋還在進行，請等搜尋完成再取代'); return; }
   srch.replacing = true;
   renderSearchBar();
   try {
@@ -4413,6 +4493,7 @@ function bind() {
   addEventListener('beforeunload', () => { saveState(); });
 
   td.on('command', () => drainPending().catch(fail));
+  td.on('searchProgress', onSearchProgress);
   td.on('settingsChanged', ({ settings }) => {
     st.info.settings = settings;
     applySettings();

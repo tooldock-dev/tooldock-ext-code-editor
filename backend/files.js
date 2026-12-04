@@ -69,11 +69,12 @@ const toRel = (p) => String(p).split(path.sep).join('/');
  * 專案內所有檔案的相對路徑；不進入符號連結的資料夾。
  * opts.ignore（ignore.js 的 Ignorer）：略過搜尋排除與 .gitignore 忽略的項目，被忽略的資料夾整個不進去。
  * opts.start：只列出這個資料夾底下（相對路徑）。
- * 回傳 { files, truncated, ignored（被忽略而略過的項目數） }
+ * 回傳 { files, truncated, ignored（被忽略而略過的項目數）, links（本身是符號連結的檔案；只有它們可能指到專案外面） }
  */
 function listFiles(root, exclude, limit = MAX_LIST, { ignore = null, start = '' } = {}) {
   const skip = excluder(exclude);
   const files = [];
+  const links = new Set();
   const queue = [start];
   let truncated = false;
   let ignored = 0;
@@ -93,11 +94,12 @@ function listFiles(root, exclude, limit = MAX_LIST, { ignore = null, start = '' 
       else if (d.isFile() || d.isSymbolicLink()) {
         if (files.length >= limit) { truncated = true; break; }
         files.push(r);
+        if (d.isSymbolicLink()) links.add(r);
       }
     }
     if (truncated) break;
   }
-  return { files, truncated, ignored };
+  return { files, truncated, ignored, links };
 }
 
 /** 檔案異動通知：這個擴充自己寫入、新增、改名、刪除檔案時呼叫，讓符號索引不必等檔案監看的事件 */

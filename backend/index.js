@@ -26,7 +26,7 @@ const setting = (k, d) => {
 const exclude = () => setting('exclude', 'node_modules, .git, .svn, .hg, .DS_Store, Thumbs.db, __pycache__');
 const gitPath = () => setting('gitPath', '') || undefined;
 const javaPath = () => String(setting('javaPath', '') || '').trim();
-const DEFAULT_SEARCH_EXCLUDE = 'Pods, DerivedData, .expo, .next, .nuxt, .gradle, .dart_tool, .venv, venv, bower_components, coverage, *.min.js, *.min.css, *.map';
+const DEFAULT_SEARCH_EXCLUDE = 'Pods, DerivedData, .build, .expo, .next, .nuxt, .gradle, .dart_tool, .venv, venv, bower_components, coverage, *.min.js, *.min.css, *.map';
 /** 搜尋與符號索引的範圍；useIgnore 為 false 時只套用檔案樹排除清單 */
 const searchScope = (useIgnore = true) => ({
   exclude: exclude(),
@@ -150,7 +150,10 @@ exports.activate = (context) => {
 
   // 檔案樹
   h('listDir', ({ id, rel }) => files.listDir(project(id).root, rel || '', exclude()));
-  h('listFiles', (id) => files.listFiles(project(id).root, exclude()));
+  h('listFiles', (id) => {
+    const { links, ...r } = files.listFiles(project(id).root, exclude());
+    return r;
+  });
   h('create', ({ id, dir, name, isDir }) => files.create(project(id).root, dir || '', name, isDir));
   h('rename', ({ id, rel, name }) => files.rename(project(id).root, rel, name));
 
@@ -218,7 +221,9 @@ exports.activate = (context) => {
   const done = (op, extra) => ({ ...extra, undoId: edits.commit(op) });
 
   // 跨檔案搜尋與取代
-  h('search', ({ id, useIgnore, ...opts }) => search.search(project(id).root, opts, searchScope(useIgnore !== false)));
+  // stream：畫面給的這次搜尋代號，有的話邊搜尋邊以 searchProgress 事件送出結果
+  h('search', ({ id, useIgnore, stream, ...opts }) => search.search(project(id).root, opts, searchScope(useIgnore !== false),
+    stream ? (p) => ctx.ui.emit('searchProgress', { stream, ...p }) : null));
   h('cancelSearch', () => { search.cancel(); return true; });
   h('replaceInFiles', ({ id, label, items }) => {
     const op = edits.begin(label || '取代');
