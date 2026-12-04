@@ -41,8 +41,10 @@
 .md-doc code { padding: .15em .35em; background: var(--bg-hover); border-radius: 4px; font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); font-size: .9em; }
 .md-doc pre { padding: 12px 14px; overflow: auto; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 6px; line-height: 1.5; }
 .md-doc pre code { padding: 0; background: transparent; font-size: .88em; white-space: pre; }
-.md-doc table { border-collapse: collapse; display: block; max-width: 100%; overflow: auto; }
-.md-doc th, .md-doc td { padding: 6px 12px; border: 1px solid var(--border); }
+/* 表格不自己捲動（捲軸會在表格最底下，表格一長就看不到）：放不下時往右超出內文，
+   先用掉右側留白，再不夠就由整個預覽區左右捲動，捲軸固定在預覽區底部 */
+.md-doc table { border-collapse: collapse; }
+.md-doc th, .md-doc td { min-width: 6em; padding: 6px 12px; border: 1px solid var(--border); }
 .md-doc th { background: var(--bg-elevated); font-weight: 600; }
 .md-doc img { max-width: 100%; }
 .md-doc img.md-broken { min-width: 24px; min-height: 24px; padding: 2px 6px; border: 1px dashed var(--git-d); color: var(--fg-muted); font-size: 12px; }
