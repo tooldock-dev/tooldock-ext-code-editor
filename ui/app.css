@@ -151,7 +151,7 @@ button.sm { min-height: 24px; padding: 0 8px; font-size: 12px; }
 #welcome .keys td:nth-child(odd) { color: var(--fg-strong); font-family: var(--mono); text-align: right; }
 
 /* 編輯器：透明的 textarea 疊在高亮的 <pre> 上；兩者字型、邊距、換行規則必須完全一致 */
-.code { overflow: auto; }
+.code { overflow: auto; background: var(--bg); } /* 不透明：底下若有其他畫面也不會透出來 */
 .code .box { position: relative; min-width: 100%; width: max-content; min-height: 100%; }
 .code.wrap .box { width: 100%; }
 .code pre, .code textarea {

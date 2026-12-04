@@ -1114,8 +1114,20 @@ function pinTab(t) {
   saveStateSoon();
 }
 
+/** 移除內容區裡不屬於任何分頁的畫面（例如關閉時清理失敗的 PDF），免得疊在其他分頁底下透出來 */
+function sweepStage() {
+  const own = new Set();
+  for (const t of st.tabs) { if (t.view) own.add(t.view.el); if (t.md) own.add(t.md.el); }
+  for (const el of $$('#stage > .view, #stage > .md-pane')) {
+    if (own.has(el)) continue;
+    console.warn('移除沒有分頁的畫面', el.className);
+    el.remove();
+  }
+}
+
 function activate(id) {
   st.active = id;
+  sweepStage();
   for (const t of st.tabs) layoutTab(t);
   const t = activeTab();
   renderTabs();
@@ -1222,13 +1234,14 @@ async function closeTab(id, silent) {
   }
   const i = st.tabs.indexOf(t);
   st.tabs.splice(i, 1);
-  t.view.destroy();
+  // 清理失敗也一定要把畫面拿掉，否則會留在內容區底層
+  try { t.view.destroy(); } catch (err) { console.warn('關閉分頁時清理失敗', err); t.view.el.remove(); }
   if (t.md) { clearTimeout(t.md.timer); if (t.md.blob) URL.revokeObjectURL(t.md.blob); t.md.el.remove(); t.md = null; }
   if (st.active === id) {
     const next = st.tabs[i] || st.tabs[i - 1];
     st.active = null;
-    if (next) activate(next.id); else { renderTabs(); updateStatusBar(); }
-  } else renderTabs();
+    if (next) activate(next.id); else { sweepStage(); renderTabs(); updateStatusBar(); }
+  } else { sweepStage(); renderTabs(); }
   saveStateSoon();
   return true;
 }
