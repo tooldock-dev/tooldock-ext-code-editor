@@ -242,6 +242,8 @@
     if (mdHasMark(mdRunBefore(text, s, ch), mark) && mdHasMark(mdRunAfter(text, e, ch), mark)) {
       return edit(s - L, e + L, text.slice(s, e), s - L, e - L);
     }
+    // 游標緊貼在結尾符號後面（例如打完 **word** 再按 Ctrl+B）：不再插入一對符號
+    if (s === e && mdHasMark(mdRunBefore(text, s, ch), mark)) return null;
     const inner = text.slice(s, e);
     if (inner.length >= 2 * L && mdHasMark(mdRunAfter(inner, 0, ch), mark) && mdHasMark(mdRunBefore(inner, inner.length, ch), mark)) {
       const body = inner.slice(L, -L);
@@ -286,7 +288,9 @@
     let le = text.indexOf('\n', s);
     if (le < 0) le = text.length;
     const empty = !text.slice(ls, le).trim();
-    const pre = empty ? '' : '\n\n';
+    // 上一行是段落時要多空一行，否則 --- 會把上一行變成標題（setext）、表格會被當成段落的一部分
+    const prev = ls > 0 ? text.slice(text.lastIndexOf('\n', ls - 2) + 1, ls - 1) : '';
+    const pre = !empty ? '\n\n' : prev.trim() ? '\n' : '';
     const at = empty ? ls : le;
     const insert = `${pre}${block}\n`;
     const base = at + pre.length;

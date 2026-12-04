@@ -136,3 +136,14 @@ test('MD_TOOLS：工具列按鈕依序列出，每個指令都能執行', () => 
     assert.ok(C.mdFormat('x', 0, 1, id), id);
   }
 });
+
+test('水平線：段落下一行的空白行要先空一行，避免上一行變成 H2', () => {
+  assert.equal(run('abc\n‸', 'hr'), 'abc\n\n---\n‸');
+  assert.equal(run('abc\n\n‸', 'hr'), 'abc\n\n---\n‸');
+  assert.equal(run('abc\n‸', 'table').startsWith('abc\n\n| '), true);
+});
+
+test('行內樣式：游標緊貼在結尾符號後面時不再插入符號', () => {
+  assert.equal(run('**word**‸', 'bold'), null);
+  assert.equal(run('a ~~x~~‸', 'strike'), null);
+});

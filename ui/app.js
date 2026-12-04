@@ -1813,7 +1813,7 @@ function updateMdBar() {
   bar.hidden = !mdCapable(t);
   if (bar.hidden) return;
   const mode = mdMode(t);
-  for (const b of $('button', bar)) b.classList.toggle('on', b.dataset.md === mode);
+  for (const b of $$('button', bar)) b.classList.toggle('on', b.dataset.md === mode);
 }
 
 /** 分割模式的分隔線：拖曳調整左右比例（20%～80%），記住上次的位置 */
@@ -1842,7 +1842,7 @@ function startMdSplit(e) {
 function initMdBar() {
   const sp = store.get('mdSplit', '');
   if (sp) $('#stage').style.setProperty('--md-split', sp);
-  for (const b of $('#mdBar button')) b.onclick = () => setMdMode(activeTab(), b.dataset.md);
+  for (const b of $$('#mdBar button')) b.onclick = () => setMdMode(activeTab(), b.dataset.md);
   initMdTools();
 }
 
@@ -1890,7 +1890,7 @@ function initMdTools() {
 
 function refreshMdToolTitles() {
   const title = (id, text) => (keyLabel(id) ? `${text}（${keyLabel(id)}）` : text);
-  for (const b of $('#mdTools button[data-md-cmd]')) {
+  for (const b of $$('#mdTools button[data-md-cmd]')) {
     const cmd = b.dataset.mdCmd;
     b.title = title(mdCmdId(cmd), (C.MD_TOOLS.find(([c]) => c === cmd) || [])[1] || cmd);
   }
@@ -1902,7 +1902,7 @@ function updateMdTools() {
   bar.hidden = !mdEditable(t);
   if (bar.hidden) return;
   const ro = !!t.view.ta.readOnly;
-  for (const el of $('button, select', bar)) el.disabled = ro;
+  for (const el of $$('button, select', bar)) el.disabled = ro;
   bar.title = ro ? '唯讀檔案，無法編輯' : '';
 }
 
