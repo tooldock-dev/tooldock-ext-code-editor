@@ -209,6 +209,124 @@
     return edit(from, to, out, from, from + out.length);
   }
 
+  /* ───────────── Markdown 格式化（編輯工具列） ───────────── */
+
+  /** 工具列按鈕（依顯示順序）；標題另外用 h1～h6 */
+  const MD_TOOLS = [
+    ['bold', '粗體'], ['italic', '斜體'], ['strike', '刪除線'], ['code', '行內程式碼'],
+    ['ul', '項目清單'], ['ol', '編號清單'], ['task', '待辦清單'], ['quote', '引用'],
+    ['link', '連結'], ['image', '圖片'], ['table', '表格'], ['codeblock', '程式碼區塊'],
+    ['hr', '水平線'], ['pagebreak', '分頁（PDF 從這裡換頁）'],
+  ];
+  const MD_INLINE = { bold: '**', italic: '*', strike: '~~', code: '`' };
+  const MD_LINE = {
+    ul: { re: /^([ \t]*)[-*+] (?!\[[ xX]\] )/, list: true },
+    task: { re: /^([ \t]*)[-*+] \[[ xX]\] /, list: true, prefix: '- [ ] ' },
+    ol: { re: /^([ \t]*)\d+[.)] /, list: true },
+    quote: { re: /^([ \t]*)> ?/ },
+  };
+  const MD_ANY_LIST = /^([ \t]*)(?:[-*+] \[[ xX]\] |[-*+] |\d+[.)] )/;
+
+  /** 符號是否成立：* 要分辨斜體（1 或 3 個）和粗體（2 或 3 個），其他符號數量夠就算 */
+  function mdHasMark(run, mark) {
+    if (mark[0] !== '*') return run >= mark.length;
+    return mark.length === 1 ? run === 1 || run === 3 : run === 2 || run === 3;
+  }
+  function mdRunBefore(text, i, ch) { let n = 0; while (i - n > 0 && text[i - n - 1] === ch) n++; return n; }
+  function mdRunAfter(text, i, ch) { let n = 0; while (i + n < text.length && text[i + n] === ch) n++; return n; }
+
+  /** 粗體、斜體、刪除線、行內程式碼：已有符號時取消，否則包起來 */
+  function mdInline(text, s, e, mark) {
+    const L = mark.length;
+    const ch = mark[0];
+    if (mdHasMark(mdRunBefore(text, s, ch), mark) && mdHasMark(mdRunAfter(text, e, ch), mark)) {
+      return edit(s - L, e + L, text.slice(s, e), s - L, e - L);
+    }
+    const inner = text.slice(s, e);
+    if (inner.length >= 2 * L && mdHasMark(mdRunAfter(inner, 0, ch), mark) && mdHasMark(mdRunBefore(inner, inner.length, ch), mark)) {
+      const body = inner.slice(L, -L);
+      return edit(s, e, body, s, s + body.length);
+    }
+    return edit(s, e, mark + inner + mark, s + L, e + L);
+  }
+
+  /** 標題、清單、待辦、引用：作用在選取涵蓋的每一行（空白行略過）；全部都有時取消 */
+  function mdLines(text, s, e, cmd) {
+    const [from, to] = lineRange(text, s, e);
+    const lines = text.slice(from, to).split('\n');
+    let targets = lines.map((l, i) => i).filter((i) => lines[i].trim());
+    if (!targets.length) targets = lines.length === 1 ? [0] : [];
+    if (!targets.length) return null;
+    const level = /^h[1-6]$/.test(cmd) ? Number(cmd[1]) : 0;
+    const spec = level ? { re: new RegExp(`^()#{${level}} `) } : MD_LINE[cmd];
+    const all = targets.every((i) => spec.re.test(lines[i]));
+    let n = 0;
+    let delta0 = 0;
+    const out = lines.map((l, i) => {
+      if (!targets.includes(i)) return l;
+      let next;
+      if (all) next = l.replace(spec.re, '$1');
+      else if (level) next = `${'#'.repeat(level)} ${l.replace(/^#{1,6} /, '')}`;
+      else if (spec.list) {
+        const m = l.match(MD_ANY_LIST);
+        const ind = m ? m[1] : l.match(/^[ \t]*/)[0];
+        const rest = m ? l.slice(m[0].length) : l.slice(ind.length);
+        next = ind + (cmd === 'ol' ? `${++n}. ` : spec.prefix || '- ') + rest;
+      } else next = `> ${l}`;
+      if (i === 0) delta0 = next.length - l.length;
+      return next;
+    }).join('\n');
+    if (lines.length === 1) return edit(from, to, out, Math.max(from, s + delta0), Math.max(from, e + delta0));
+    return edit(from, to, out, from, from + out.length);
+  }
+
+  /** 表格、水平線、分頁：在新的段落插入；sel 是區塊內要選取的 [起, 迄]，沒有時游標放在區塊後 */
+  function mdBlock(text, s, block, sel) {
+    const ls = text.lastIndexOf('\n', s - 1) + 1;
+    let le = text.indexOf('\n', s);
+    if (le < 0) le = text.length;
+    const empty = !text.slice(ls, le).trim();
+    const pre = empty ? '' : '\n\n';
+    const at = empty ? ls : le;
+    const insert = `${pre}${block}\n`;
+    const base = at + pre.length;
+    // 空白行：取代這一行；否則接在行尾
+    if (sel) return edit(at, le, insert, base + sel[0], base + sel[1]);
+    return edit(at, le, insert, at + insert.length);
+  }
+
+  /**
+   * 編輯工具列：回傳 edit 物件（from、to 之間換成 insert，之後選取 selStart～selEnd）；不認得的 cmd 回傳 null。
+   * cmd：h1～h6、bold、italic、strike、code、ul、ol、task、quote、link、image、table、codeblock、hr、pagebreak
+   */
+  function mdFormat(text, s, e, cmd) {
+    if (MD_INLINE[cmd]) return mdInline(text, s, e, MD_INLINE[cmd]);
+    if (MD_LINE[cmd] || /^h[1-6]$/.test(cmd)) return mdLines(text, s, e, cmd);
+    if (cmd === 'link' || cmd === 'image') {
+      const bang = cmd === 'image' ? '!' : '';
+      if (s < e) {
+        const sel = text.slice(s, e);
+        const insert = `${bang}[${sel}]()`;
+        return edit(s, e, insert, s + insert.length - 1);
+      }
+      const [label, url] = cmd === 'image' ? ['圖片說明', '圖片網址'] : ['連結文字', 'https://'];
+      const at = s + bang.length + 1;
+      return edit(s, e, `${bang}[${label}](${url})`, at, at + label.length);
+    }
+    if (cmd === 'codeblock') {
+      const [from, to] = lineRange(text, s, e);
+      const body = text.slice(from, to);
+      return edit(from, to, `\`\`\`\n${body}\n\`\`\``, from + 3);
+    }
+    if (cmd === 'table') {
+      const block = '| 欄位1 | 欄位2 | 欄位3 |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |';
+      return mdBlock(text, s, block, [2, 5]);
+    }
+    if (cmd === 'hr') return mdBlock(text, s, '---');
+    if (cmd === 'pagebreak') return mdBlock(text, s, '<!-- pagebreak -->');
+    return null;
+  }
+
   /* ───────────── 差異比對 ───────────── */
 
   /** 文字 → 行陣列；結尾的換行不另算一行（與 git 相同） */
@@ -1415,6 +1533,7 @@
   }
 
   return {
+    MD_TOOLS, mdFormat,
     shareProjectMenu, projectPayload, IMAGE_EXTS, isImageName, isPdfName, PDF_ZOOMS, pdfScale, pdfZoomStep, findInPages,
     LANGS, LANG_NAME, langFor, lineComment, escapeHtml, splitHtmlLines, cursorInfo, lineStart, lineRange,
     indent, newline, toggleComment, toLines, diffLines, sideBySide, unified, fold, diffStats,
