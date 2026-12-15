@@ -12,6 +12,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { exe, feature } = require('./jdks');
@@ -144,14 +145,57 @@ function exec(cmd, args, { cwd, env, onLine, shell } = {}) {
   });
 }
 
-function mavenCommand(mod) {
+/** 可能放 mvn 的資料夾：PATH、MAVEN_HOME／M2_HOME，以及各平台常見的安裝位置（打包後的 App 不一定有使用者的 PATH） */
+function mavenDirs(env = process.env) {
+  const home = os.homedir();
+  const dirs = (env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const k of ['MAVEN_HOME', 'M2_HOME']) if (env[k]) dirs.push(path.join(env[k], 'bin'));
+  dirs.push(path.join(home, '.sdkman', 'candidates', 'maven', 'current', 'bin'));
+  if (WIN) {
+    for (const base of [env.ProgramFiles, env['ProgramFiles(x86)'], 'C:\\']) {
+      if (!base) continue;
+      try {
+        for (const d of fs.readdirSync(base)) if (/maven/i.test(d)) dirs.push(path.join(base, d, 'bin'));
+      } catch { /* 沒有 */ }
+    }
+    if (env.ChocolateyInstall) dirs.push(path.join(env.ChocolateyInstall, 'bin'));
+    dirs.push(path.join(home, 'scoop', 'shims'));
+  } else {
+    dirs.push('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/opt/local/bin', '/usr/share/maven/bin', '/opt/maven/bin');
+  }
+  return [...new Set(dirs)];
+}
+
+function mavenCommand(mod, env = process.env) {
   // 專案的 mvnw 優先
   for (let d = mod, i = 0; i < 6; i++, d = path.dirname(d)) {
     const w = path.join(d, WIN ? 'mvnw.cmd' : 'mvnw');
     if (fs.existsSync(w)) return { cmd: w, shell: WIN };
     if (path.dirname(d) === d) break;
   }
-  return { cmd: WIN ? 'mvn.cmd' : 'mvn', shell: WIN };
+  const name = WIN ? 'mvn.cmd' : 'mvn';
+  for (const dir of mavenDirs(env)) {
+    const f = path.join(dir, name);
+    try { if (fs.statSync(f).isFile()) return { cmd: f, shell: WIN }; } catch { /* 沒有 */ }
+  }
+  return { cmd: name, shell: WIN };
+}
+
+/** pom.xml 的 <modules> 列出的子模組資料夾 */
+function pomModules(dir) {
+  try {
+    const text = fs.readFileSync(path.join(dir, 'pom.xml'), 'utf8').replace(/<!--[\s\S]*?-->/g, '');
+    return [...text.matchAll(/<module>\s*([^<]+?)\s*<\/module>/g)].map((m) => path.resolve(dir, m[1]));
+  } catch { return []; }
+}
+
+/** 多模組專案：往上找把這個模組列在 <modules> 裡的最上層 pom.xml；不是子模組時就是模組自己 */
+function reactorOf(mod) {
+  let top = path.resolve(mod);
+  for (let d = path.dirname(top), i = 0; i < 8 && path.dirname(d) !== d; i++, d = path.dirname(d)) {
+    if (pomModules(d).includes(top)) top = d;
+  }
+  return top;
 }
 
 const sha = (f) => { try { return crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex'); } catch { return ''; } };
@@ -166,14 +210,29 @@ async function mavenClasspath(lay, jdk, log, { refresh = false } = {}) {
   }
   fs.mkdirSync(lay.work, { recursive: true });
   const { cmd, shell } = mavenCommand(lay.root);
-  log(`▶ 取得 Maven 相依套件（第一次或 pom.xml 改過才需要）：${path.basename(cmd)} dependency:build-classpath`, 'info');
-  const env = { ...process.env, JAVA_HOME: jdk.home };
+  log(`▶ 取得 Maven 相依套件（第一次或 pom.xml 改過才需要）：${path.isAbsolute(cmd) ? cmd : path.basename(cmd)} dependency:build-classpath`, 'info');
+  // mvn 是殼層指令稿，用到的 java 和其他指令也要找得到：把 JDK 和 mvn 所在的資料夾放到 PATH 前面
+  const extra = [path.join(jdk.home, 'bin'), path.isAbsolute(cmd) ? path.dirname(cmd) : ''].filter(Boolean);
+  const env = { ...process.env, JAVA_HOME: jdk.home, PATH: [...extra, process.env.PATH || ''].filter(Boolean).join(path.delimiter) };
   const args = ['-B', '-q', 'dependency:build-classpath', '-Dmdep.includeScope=test', `-Dmdep.outputFile=${cpFile}`];
-  let r;
-  try {
-    r = await exec(cmd, args, { cwd: lay.root, env, shell, onLine: (l) => log(l, 'out') });
-  } catch (e) {
-    throw new Error(e.code === 'ENOENT' ? '找不到 mvn：請安裝 Maven 並加入 PATH，或在專案放 mvnw' : e.message);
+  try { fs.rmSync(cpFile, { force: true }); } catch { /* 沒有 */ }
+  const run = async (cwd, a, onLine) => {
+    try {
+      return await exec(cmd, a, { cwd, env, shell, onLine });
+    } catch (e) {
+      throw new Error(e.code === 'ENOENT' ? '找不到 mvn：請安裝 Maven 並加入 PATH，或在專案放 mvnw' : e.message);
+    }
+  };
+  // 多模組專案的子模組相依其他子模組時，單獨在子模組執行找不到它們（還沒 install 到 ~/.m2）：
+  // 改在最上層執行 -pl 模組 -am compile，其他子模組會先編譯，classpath 指向它們的 target/classes
+  const reactor = reactorOf(lay.root);
+  const inReactor = reactor !== path.resolve(lay.root);
+  // 子模組先照一般方式試，失敗才改在最上層執行，所以第一次的錯誤訊息不顯示
+  let r = await run(lay.root, args, inReactor ? null : (l) => log(l, 'out'));
+  if (r.code !== 0 && inReactor) {
+    const rel = path.relative(reactor, lay.root).split(path.sep).join('/');
+    log(`  ${rel} 相依同專案的其他模組，改在 ${reactor} 執行（先編譯相依的模組）：-pl ${rel} -am compile`, 'info');
+    r = await run(reactor, [...args.slice(0, 2), '-pl', rel, '-am', 'compile', ...args.slice(2)], (l) => log(l, 'out'));
   }
   if (r.code !== 0) throw new Error('mvn 取得相依套件失敗（訊息在上方）');
   fs.writeFileSync(shaFile, hash);
@@ -328,4 +387,4 @@ async function build({ projectRoot, file, jdk, tests = false, rebuild = false, t
   return { layout: lay, classpath, deps, diagnostics, compiled, sourceRoots: [...lay.sources, ...lay.testSources] };
 }
 
-module.exports = { build, layout, findModule, sourceRootOf, packageOf, parseDiagnostics, pomSettings, exec, splitCp, staleSources };
+module.exports = { build, mavenCommand, reactorOf, mavenClasspath, layout, findModule, sourceRootOf, packageOf, parseDiagnostics, pomSettings, exec, splitCp, staleSources };

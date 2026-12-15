@@ -8,7 +8,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 const props = require('../backend/java/props');
 const jdks = require('../backend/java/jdks');
-const { build, layout, sourceRootOf } = require('../backend/java/build');
+const { build, layout, sourceRootOf, mavenCommand, reactorOf } = require('../backend/java/build');
 const { JavaRunner, parseJUnitXml } = require('../backend/java/run');
 
 const tmp = (p) => fs.mkdtempSync(path.join(os.tmpdir(), p));
@@ -33,6 +33,33 @@ test('專案設定檔：放在 .devloop，保留其他設定與註解，Windows 
   props.save(root, { javaHome: '' });
   assert.doesNotMatch(fs.readFileSync(path.join(root, '.devloop', 'devloop.properties'), 'utf8'), /javaHome/);
   assert.match(fs.readFileSync(path.join(root, '.devloop', 'devloop.properties'), 'utf8'), /mainClass=demo\.App/);
+});
+
+test('Maven：PATH 沒有 mvn 時找 MAVEN_HOME 等位置；mvnw 優先', () => {
+  const root = tmp('mvn-');
+  const mvnHome = path.join(root, 'apache-maven');
+  const bin = process.platform === 'win32' ? 'mvn.cmd' : 'mvn';
+  write(path.join(mvnHome, 'bin', bin), '');
+  const proj = path.join(root, 'proj');
+  write(path.join(proj, 'pom.xml'), '<project/>');
+  assert.strictEqual(mavenCommand(proj, { PATH: '', MAVEN_HOME: mvnHome }).cmd, path.join(mvnHome, 'bin', bin));
+  const w = path.join(proj, process.platform === 'win32' ? 'mvnw.cmd' : 'mvnw');
+  write(w, '');
+  assert.strictEqual(mavenCommand(proj, { PATH: '', MAVEN_HOME: mvnHome }).cmd, w);
+});
+
+test('Maven：多模組專案找最上層的 pom（中間資料夾可以沒有 pom）', () => {
+  const root = tmp('reactor-');
+  write(path.join(root, 'pom.xml'), '<project><modules><module>libs/api</module><module>samples</module><!-- <module>old</module> --></modules></project>');
+  write(path.join(root, 'libs', 'api', 'pom.xml'), '<project/>');
+  write(path.join(root, 'samples', 'pom.xml'), '<project><modules><module>job</module></modules></project>');
+  write(path.join(root, 'samples', 'job', 'pom.xml'), '<project/>');
+  write(path.join(root, 'old', 'pom.xml'), '<project/>');
+  const R = path.resolve(root);
+  assert.strictEqual(reactorOf(path.join(root, 'samples', 'job')), R);
+  assert.strictEqual(reactorOf(path.join(root, 'libs', 'api')), R);
+  assert.strictEqual(reactorOf(path.join(root, 'old')), path.join(R, 'old'));
+  assert.strictEqual(reactorOf(root), R);
 });
 
 test('properties 解析：跳脫、續行、冒號', () => {
