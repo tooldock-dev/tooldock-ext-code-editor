@@ -15,6 +15,9 @@ const edits = require('./edits');
 const terminal = require('./terminal');
 const P = require('./project');
 const preview = require('./preview');
+const jdks = require('./java/jdks');
+const javaProps = require('./java/props');
+const { JavaRunner } = require('./java/run');
 
 let ctx = null;
 let pendingCommand = null; // 畫面還沒開時收到的指令：字串，或從其他工具開啟專案時的物件 { command, ... }
@@ -113,6 +116,85 @@ function importProject(pkg, info = {}) {
   };
 }
 
+/* ───────────── Java：JDK、執行、測試、偵錯 ───────────── */
+
+let runner = null;
+let jdkList = null;
+let jdkListAt = 0;
+
+/** 電腦上的 JDK（加上使用者自己加的路徑）；一分鐘內用快取 */
+async function listJdks(refresh = false) {
+  if (refresh || !jdkList || Date.now() - jdkListAt > 60000) {
+    jdkList = await jdks.discover(ctx.storage.get('jdks', []));
+    jdkListAt = Date.now();
+  }
+  return jdkList;
+}
+
+/** 專案用的 JDK：專案設定 → 設定「java 執行檔」→ JAVA_HOME → 找到的最新 JDK */
+async function projectJdk(root) {
+  const cfg = javaProps.load(root);
+  if (cfg.javaHome) {
+    const j = await jdks.inspect(path.resolve(root, cfg.javaHome));
+    if (!j) throw new Error(`這個專案指定的 JDK 不存在：${cfg.javaHome}（在「Java 環境」重新選擇）`);
+    return { ...j, source: 'project' };
+  }
+  for (const [p, source] of [[javaPath(), 'setting'], [process.env.JAVA_HOME, 'JAVA_HOME']]) {
+    if (!p) continue;
+    const j = await jdks.inspect(p);
+    if (j && j.javac) return { ...j, source };
+  }
+  const j = (await listJdks()).find((x) => x.javac && !x.missing);
+  return j ? { ...j, source: 'auto' } : null;
+}
+
+/** 專案裡的 Java 原始碼資料夾（附加偵錯器時用來把類別對應回檔案） */
+function javaSourceRoots(root) {
+  const out = [];
+  const visit = (dir, depth) => {
+    for (const sub of ['src/main/java', 'src/test/java']) {
+      const d = path.join(dir, ...sub.split('/'));
+      if (fs.existsSync(d)) out.push(d);
+    }
+    if (depth >= 3) return;
+    let list = [];
+    try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of list) {
+      if (e.isDirectory() && !/^(\.|node_modules$|target$|build$|src$|out$)/.test(e.name)) visit(path.join(dir, e.name), depth + 1);
+    }
+  };
+  visit(root, 0);
+  if (!out.length) out.push(fs.existsSync(path.join(root, 'src')) ? path.join(root, 'src') : root);
+  return out;
+}
+
+function startRunner() {
+  runner = new JavaRunner({ resolveJdk: projectJdk });
+  // 輸出每 50 ms 合併送一次，大量輸出時畫面才跟得上
+  const buf = new Map();
+  let timer = null;
+  const flush = () => {
+    timer = null;
+    for (const [key, text] of buf) {
+      const [runId, stream] = key.split(':');
+      ctx.ui.emit('javaOutput', { runId: Number(runId), stream, text });
+    }
+    buf.clear();
+  };
+  runner.on('output', ({ runId, stream, text }) => {
+    const key = `${runId}:${stream}`;
+    // 不同串流交錯時先送出，保持順序
+    if (!buf.has(key) && buf.size) flush();
+    buf.set(key, (buf.get(key) || '') + text);
+    if (!timer) timer = setTimeout(flush, 50);
+  });
+  const now = (name) => (e) => { if (buf.size) flush(); ctx.ui.emit(name, e); };
+  runner.on('run', now('javaRun'));
+  runner.on('debug', now('javaDebug'));
+  runner.on('tests', now('javaTests'));
+  runner.on('diagnostics', now('javaDiagnostics'));
+}
+
 /* ───────────── 啟用 ───────────── */
 
 exports.activate = (context) => {
@@ -200,6 +282,56 @@ exports.activate = (context) => {
     ctx.storage.set('keybindings', clean);
     return clean;
   });
+
+  // Java：環境（JDK）、執行／偵錯 main 與 JUnit、附加偵錯器
+  startRunner();
+  h('javaEnv', async ({ id, refresh }) => {
+    const root = project(id).root;
+    const list = await listJdks(!!refresh);
+    let jdk = null;
+    let error = '';
+    try { jdk = await projectJdk(root); } catch (e) { error = e.message; }
+    return {
+      jdks: list, config: javaProps.load(root), jdk, error,
+      kind: fs.existsSync(path.join(root, 'pom.xml')) ? 'maven' : 'plain',
+      configDir: path.join(root, javaProps.DIR),
+    };
+  });
+  h('javaSetConfig', ({ id, config }) => {
+    const root = project(id).root;
+    const clean = {};
+    for (const k of ['javaHome', ...javaProps.EDITOR_KEYS]) if (config && k in config) clean[k] = String(config[k] ?? '').slice(0, 4000);
+    return javaProps.save(root, clean);
+  });
+  h('javaAddJdk', async (p) => {
+    const j = await jdks.inspect(String(p || ''));
+    if (!j) throw new Error('這個資料夾不是 JDK（找不到 bin/java）');
+    const list = ctx.storage.get('jdks', []).filter((x) => x !== j.home);
+    ctx.storage.set('jdks', [j.home, ...list].slice(0, 50));
+    return { jdk: j, jdks: await listJdks(true) };
+  });
+  h('javaRemoveJdk', async (home) => {
+    ctx.storage.set('jdks', ctx.storage.get('jdks', []).filter((x) => x !== home));
+    return listJdks(true);
+  });
+  h('javaRun', ({ id, file, kind, className, method, debug, rebuild }) => {
+    if (!/^[\w$.]+$/.test(String(className || ''))) throw new Error('類別名稱不正確');
+    if (method && !/^[\w$]+$/.test(String(method))) throw new Error('方法名稱不正確');
+    return runner.start({ root: project(id).root, file, kind: kind === 'test' ? 'test' : 'main', className, method: method || '', debug: !!debug, rebuild: !!rebuild });
+  });
+  h('javaAttach', ({ id, host, port, reattach }) => {
+    const root = project(id).root;
+    const h0 = String(host || '127.0.0.1');
+    const p0 = Number(port) || 5005;
+    if (p0 < 1 || p0 > 65535) throw new Error('連接埠不正確');
+    return runner.attach({ root, host: h0, port: p0, reattach: reattach !== false, sourceRoots: javaSourceRoots(root) });
+  });
+  h('javaStop', (runId) => runner.stop(runId));
+  h('javaInput', ({ runId, text }) => runner.input(runId, String(text)));
+  h('javaRuns', () => runner.list());
+  h('javaClearRuns', () => runner.clear());
+  h('javaBreakpoints', ({ file, lines }) => runner.setBreakpoints(file, lines));
+  h('javaDebug', ({ runId, op, ...arg }) => runner.debug(runId, op, arg));
 
   // Git
   h('gitStatus', (id) => git.status(project(id).root, gitPath()));
@@ -309,6 +441,8 @@ exports.importProject = (context, pkg, info) => {
 
 exports.deactivate = () => {
   pendingCommand = null;
+  if (runner) runner.dispose();
+  runner = null;
   search.cancel();
   symbols.close();
 };

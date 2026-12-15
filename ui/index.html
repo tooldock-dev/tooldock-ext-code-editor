@@ -128,6 +128,36 @@
         <table class="keys" id="welcomeKeys"></table>
       </div>
     </div>
+    <section id="runPanel" hidden>
+      <div id="runSplit" title="拖曳調整高度"></div>
+      <div class="rp-head">
+        <div id="rpTabs"></div>
+        <div class="rp-tools">
+          <button class="ib sm" id="rpRerun" title="重新執行">▶</button>
+          <button class="ib sm" id="rpRedebug" title="重新偵錯">🐞</button>
+          <button class="ib sm stop" id="rpStop" title="停止">■</button>
+          <span id="rpDbgTools">
+            <span class="rp-sep"></span>
+            <button class="ib sm" id="rpResume" title="繼續執行">⏵</button>
+            <button class="ib sm" id="rpPause" title="暫停">⏸</button>
+            <button class="ib sm" id="rpStepOver" title="跳過（下一行）">↷</button>
+            <button class="ib sm" id="rpStepInto" title="進入方法">↓</button>
+            <button class="ib sm" id="rpStepOut" title="跳出方法">↑</button>
+            <button class="ib sm" id="rpRunTo" title="執行到游標">⇥</button>
+          </span>
+          <span class="rp-sep"></span>
+          <span id="rpViews" class="seg"><button data-view="console">主控台</button><button data-view="debug">偵錯</button><button data-view="tests">測試</button></span>
+          <button class="ib sm" id="rpEnv" title="Java 環境（JDK、VM 選項、附加偵錯器）">☕</button>
+          <button class="ib sm" id="rpClear" title="清除已結束的執行">🗑</button>
+          <button class="ib sm" id="rpClose" title="隱藏面板">✕</button>
+        </div>
+      </div>
+      <div class="rp-body">
+        <div id="rp-console"><pre id="rpOut"></pre><div id="rpIn" hidden><input id="rpInput" placeholder="輸入文字給程式（Enter 送出）" spellcheck="false" autocomplete="off"></div></div>
+        <div id="rp-debug" hidden></div>
+        <div id="rp-tests" hidden></div>
+      </div>
+    </section>
   </main>
 
   <footer id="status">
@@ -140,6 +170,8 @@
     <button class="sb" id="stIndent" title="縮排方式"></button>
     <button class="sb" id="stEol" title="換行字元（點一下切換）"></button>
     <span id="stEnc"></span>
+    <button class="sb" id="stRun" hidden>▶ 執行</button>
+    <button class="sb" id="stJava" hidden>☕ Java</button>
     <button class="sb" id="stKeys" title="鍵盤快捷鍵">⌨</button>
     <select id="stLang" title="語言"></select>
   </footer>
@@ -162,6 +194,40 @@
     </div>
   </div>
 
+  <div id="javaEnv" hidden>
+    <form id="jeForm">
+      <div class="je-title">Java 環境（這個專案）</div>
+      <label>JDK
+        <select id="jeJdk"></select>
+      </label>
+      <div class="je-row">
+        <button type="button" class="secondary sm" id="jeAdd">加入 JDK…</button>
+        <button type="button" class="secondary sm" id="jeRefresh">重新偵測</button>
+        <span id="jeNow"></span>
+      </div>
+      <label>VM 選項 <input id="je-vmOptions" placeholder="-Xmx512m -Dspring.profiles.active=dev" spellcheck="false" autocomplete="off"></label>
+      <label>程式參數（main 的 args） <input id="je-programArgs" placeholder="--port 8080 &quot;含空白的參數&quot;" spellcheck="false" autocomplete="off"></label>
+      <label>測試的 VM 選項（空白時用上面的 VM 選項） <input id="je-testVmOptions" spellcheck="false" autocomplete="off"></label>
+      <label>環境變數 <input id="je-env" placeholder="A=1;B=2" spellcheck="false" autocomplete="off"></label>
+      <label>工作資料夾（相對於專案，空白時用模組資料夾） <input id="je-workDir" spellcheck="false" autocomplete="off"></label>
+      <div id="jeWhere" class="je-hint"></div>
+      <fieldset>
+        <legend>附加偵錯器到執行中的程式</legend>
+        <div class="je-row">
+          <input id="jeHost" value="127.0.0.1" spellcheck="false" autocomplete="off" title="主機">
+          <input id="jePort" type="number" min="1" max="65535" value="5005" title="連接埠">
+          <label class="inline"><input type="checkbox" id="jeReattach" checked> 程式重新啟動後自動重新附加</label>
+          <button type="button" class="secondary sm" id="jeAttach">附加</button>
+        </div>
+        <div class="je-hint">devloop 自動更新啟動的 Spring Boot 預設開在 127.0.0.1:5005（設定 debugPort）。程式要以 -agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:5005 啟動。</div>
+      </fieldset>
+      <div class="acts">
+        <button type="button" class="secondary" id="jeCancel">取消</button>
+        <button type="submit">儲存</button>
+      </div>
+    </form>
+  </div>
+
   <div id="modal" hidden>
     <form id="modalBox">
       <div id="modalTitle"></div>
@@ -182,6 +248,7 @@
   <script src="code-core.js"></script>
   <script src="md-render.js"></script>
   <script src="app.js"></script>
+  <script src="java.js"></script>
   <script src="pdf-view.js"></script>
 </body>
 </html>

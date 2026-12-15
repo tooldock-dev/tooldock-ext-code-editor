@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <groupId>dev.tooldock</groupId>
+  <artifactId>java-devloop</artifactId>
+  <version>0.1.0</version>
+  <packaging>jar</packaging>
+  <name>java-devloop</name>
+  <description>Java / Spring Boot 本機常駐自動更新：異動偵測、javac 增量編譯、jar 交換、父子程序重啟、偵錯埠、JUnit</description>
+
+  <properties>
+    <maven.compiler.release>17</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <junit.version>5.11.4</junit.version>
+    <!-- 預設排除性能評估（perf）：mvn test -Pperf 才執行 -->
+    <excludedGroups>perf</excludedGroups>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <version>${junit.version}</version>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <finalName>devloop</finalName>
+    <plugins>
+      <plugin>
+        <!-- ParentWatchAgent 會載入到應用程式的 JVM（可能是 JDK 8），單獨以 release 8 編譯到同一個輸出資料夾 -->
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.13.0</version>
+        <executions>
+          <execution>
+            <id>agent-java8</id>
+            <phase>compile</phase>
+            <goals><goal>compile</goal></goals>
+            <configuration>
+              <release>8</release>
+              <compileSourceRoots>
+                <compileSourceRoot>${project.basedir}/src/agent/java</compileSourceRoot>
+              </compileSourceRoots>
+              <compilerArgs><arg>-Xlint:-options</arg></compilerArgs>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <version>3.5.2</version>
+        <configuration>
+          <excludedGroups>${excludedGroups}</excludedGroups>
+          <redirectTestOutputToFile>true</redirectTestOutputToFile>
+        </configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-jar-plugin</artifactId>
+        <version>3.4.2</version>
+        <configuration>
+          <archive>
+            <manifest>
+              <mainClass>dev.tooldock.devloop.Main</mainClass>
+            </manifest>
+            <manifestEntries>
+              <Premain-Class>dev.tooldock.devloop.ParentWatchAgent</Premain-Class>
+            </manifestEntries>
+          </archive>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+
+  <profiles>
+    <profile>
+      <id>perf</id>
+      <properties>
+        <excludedGroups>none</excludedGroups>
+      </properties>
+    </profile>
+  </profiles>
+</project>

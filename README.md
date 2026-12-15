@@ -114,6 +114,15 @@ ToolDock 1.4.0 以上可以從擴充商店安裝。ToolDock 1.8.x 曾經內建�
   - 點異動的檔案就開啟比對，可以切換「並排」與「行內」，兩側都有語法高亮。
   - 沒有變動的段落會摺疊（點一下展開），`↑`／`↓` 跳到上一處／下一處變更；雙擊某一行會開啟檔案並跳到那一行。
   - 已暫存：HEAD ↔ 暫存區；變更：暫存區 ↔ 工作目錄；未追蹤：整個檔案視為新增；合併衝突：HEAD ↔ 含衝突標記的工作目錄。
+- **Java 執行與偵錯**（Java 檔案）：
+  - **▶ 執行／偵錯**：`main` 方法（含 Java 25 的 `void main()`）、JUnit 測試方法（`@Test`、`@ParameterizedTest`…）與測試類別（含 `@Nested`）的行號旁有 ▶，點了選「執行」或「偵錯」。游標所在的目標也可以用快捷鍵執行（見下方表格）。執行前會先儲存修改過的檔案。
+  - **編譯**：Maven 專案（往上找得到 `pom.xml`）第一次用 `mvn dependency:build-classpath` 取得相依套件（存在 `.devloop/run/test.cp`，`pom.xml` 改了才重新取得），之後只用 javac 編譯改過的檔案與用到它們的檔案，輸出到 `target/classes`、`target/test-classes`；有 `mvnw` 時優先使用。一般專案的原始碼資料夾由 `package` 推算，`lib/`、`libs/` 的 jar 加入 classpath，輸出到 `.devloop/run/`。換了 JDK 會全部重新編譯。編譯錯誤可以點，直接跳到那一行。
+  - **JUnit**：用內附的 JUnit Platform Console Launcher 1.11.4 執行（JUnit 5；專案有 JUnit 4 時也能跑），面板的「測試」列出每個測試的通過／失敗／略過、時間與失敗原因，點了跳到測試方法。
+  - **中斷點**：點行號放／取消（右鍵有更多選項），編輯時跟著行移動，依專案記住。偵錯中沒有綁定成功的中斷點顯示為空心。
+  - **偵錯**：停下來時開啟那個檔案並標示目前的行；面板的「偵錯」可以切換執行緒、點堆疊的每一層，變數樹可以展開 `this`、區域變數、靜態欄位、物件欄位（含父類別）、陣列，以及 `List`、`Set`、`Map` 的內容（顯示 `size`，展開列出元素或 key／value）；字串、包裝型別、列舉直接顯示值。未處理的例外也會停下來。
+  - **主控台**：顯示程式輸出（stderr 為紅色），可以輸入文字給 `System.in`；堆疊（`at a.b.C.m(C.java:12)`）可以點。
+  - **Java 環境**（狀態列的 ☕，或面板的 ☕）：每個專案可以指定 JDK，例如舊專案用 JDK 8、新專案用 JDK 21；會自動找 `JAVA_HOME`、PATH、`/usr/lib/jvm`、`/Library/Java/JavaVirtualMachines`、`Program Files` 下各家的 JDK、SDKMAN、`~/.jdks`，也可以「加入 JDK…」。另外可以設定 VM 選項、程式參數、測試的 VM 選項、環境變數與工作資料夾。設定存在專案的 `.devloop/` 資料夾：JDK 寫在 `devloop.properties`（和 java-devloop 共用），其他寫在 `editor.properties`；`.devloop/run/` 自動加入 `.devloop/.gitignore`。
+  - **附加偵錯器**：在 Java 環境輸入主機與連接埠（預設 `127.0.0.1:5005`，就是 java-devloop 啟動 Spring Boot 時開的偵錯埠），程式重新啟動後會自動重新附加。
 
 ## 會讀寫的檔案與執行的程式
 
@@ -123,7 +132,8 @@ ToolDock 1.4.0 以上可以從擴充商店安裝。ToolDock 1.8.x 曾經內建�
 - **外部程式**：Git 功能會執行 `git`（`rev-parse`、`status`、`log`、`cat-file`、`ls-files`），**都是只讀取的指令，不會修改暫存區、分支與提交**；還原時由擴充自己寫入工作目錄的檔案，內容以 `git cat-file --filters` 取得，會套用換行轉換與 Git LFS 等過濾器，和 `git checkout` 寫出的內容相同。`status` 以 `GIT_OPTIONAL_LOCKS=0` 執行，不會和你自己的 git 指令搶鎖。找不到 git 時依序嘗試常見的安裝位置，也可以在設定 `codeEditor.gitPath` 指定。
 - **反編譯**：開啟 `.class` 時執行 `java -jar vendor/cfr-0.152.jar <檔案> --silent true`（找 Java 時會執行 `java -version`，macOS 另外執行 `/usr/libexec/java_home`）；結果只顯示在分頁中，不寫入任何檔案。
 - **終端機**：按「在終端機開啟」時才執行，只開到專案資料夾內的資料夾。macOS 執行 `open -a <App> <資料夾>`；其他平台以那個資料夾為工作目錄啟動終端機程式（見「在終端機開啟」）。設定 `codeEditor.terminal` 填了執行檔路徑時，直接執行那個程式，不帶參數。
-- **網路**：不連網。
+- **Java 執行與偵錯**：按 ▶ 或快捷鍵時才執行。用專案指定的 JDK 執行 `javac`、`java`；Maven 專案第一次（或 `pom.xml` 改了）執行 `mvn dependency:build-classpath`（以那個 JDK 為 `JAVA_HOME`），會從 Maven 設定的儲存庫下載相依套件。編譯輸出寫到 `target/`（Maven）或 `.devloop/run/`；設定寫在專案的 `.devloop/`。偵錯時由擴充在 `127.0.0.1` 開一個隨機埠等程式連進來（JDWP），附加時只連到你輸入的主機與連接埠。JUnit 報表寫在暫存資料夾，讀完就刪除。
+- **網路**：除了上面 Maven 下載相依套件之外不連網。
 - **其他擴充**：分享 Markdown／CSV／JSON 時，把檔案內容（`tooldock.text`）或轉換後的表格（`tooldock.table`）交給你選的工具，交換包裡另外帶檔名與專案內的相對路徑。和 Git 工具互相開啟專案時透過平台的資料交換，格式是 Git 工具定義的 `git-tool.project`；交給 Git 工具的只有專案名稱與資料夾路徑。從 `.tdx` 交換檔收到的專案（別人分享的）不會在這裡開啟，請先用 Git 工具複製。
 
 ## 限制
@@ -136,6 +146,8 @@ ToolDock 1.4.0 以上可以從擴充商店安裝。ToolDock 1.8.x 曾經內建�
 - 反編譯只處理單一 `.class` 檔，不能直接瀏覽 `.jar`；反編譯的結果不一定能重新編譯。
 - 跨檔案搜尋不搜尋超過 10 MB 的檔案與二進位檔，最多列出 2 萬筆結果、搜尋 10 萬個檔案。Big5、UTF-16 等唯讀編碼的檔案可以搜尋，但不能取代。
 - 不提供暫存、提交、取消暫存等會修改暫存區或分支的 Git 操作，請使用 Git 工具擴充（可以從專案選單直接開啟同一個專案）。
+- Java 執行只支援 Maven 與一般專案（`lib/` 放 jar），還不支援 Gradle 的相依套件；Maven 多模組專案中，模組相依的其他模組需要先 `mvn install`。增量編譯只重新編譯改過的檔案與直接用到它們的檔案，改了常數或介面而影響到更遠的檔案時，請刪除 `target/classes`（一般專案是 `.devloop/run/classes`）後再執行，會全部重新編譯。
+- 偵錯時變數只能看、不能修改，也還不支援條件中斷點與運算式求值；`List`／`Map` 的內容是呼叫 `toArray()`／`entrySet()` 取得的，只對 `java.util` 的集合這樣做（不會執行你自己的程式碼）。
 - 切換專案時 Git 工具不會自動跟著切換，需要用「在 Git 工具開啟」。符號連結與子模組不能在這裡還原。
 
 ## 預設快捷鍵
@@ -161,6 +173,17 @@ macOS 以 `⌘`、Windows／Linux 以 `Ctrl` 表示。都可以在「鍵盤快�
 | 列選取（往上下左右擴大） | `⇧⌥⌘` + 方向鍵 | `Ctrl+Shift+Alt` + 方向鍵 |
 | 在選取的每一行行尾加游標 | `⌥⇧I` | `Alt+Shift+I` |
 | 鍵盤快捷鍵 | `⌘K` | `Ctrl+K` |
+| 執行／偵錯游標所在的 main 或測試 | `⌃⇧R`／`⌃⇧D` | `Ctrl+Shift+F10`／`Ctrl+Shift+F9` |
+| 重新執行／重新偵錯上一次 | `⌃R`／`⌃D` | `Shift+F10`／`Shift+F9` |
+| 停止 | `⇧F5` | `Shift+F5` |
+| 切換中斷點 | `⌘F8` | `Ctrl+F8` |
+| 偵錯：跳過（下一行） | `F8` | `F8`、`F10` |
+| 偵錯：進入方法／跳出方法 | `F7`／`⇧F8` | `F7`、`F11`／`Shift+F8`、`Shift+F11` |
+| 偵錯：繼續執行 | `F9`、`⌥⌘R` | `F9` |
+| 偵錯：執行到游標 | `⌥F9` | `Alt+F9` |
+| 顯示／隱藏執行面板 | `⌘J` | `Ctrl+J` |
+
+> 執行與偵錯的快捷鍵和 IntelliJ IDEA 相同（macOS 用 IntelliJ 的 macOS 配置）；偵錯的按鍵只在程式暫停時有作用，其他時候不攔截。macOS 的 F7～F9 可能是媒體鍵，需要同時按 `fn`，或在系統設定改成標準功能鍵。
 
 > 1.0.0 的「另存新檔 `⇧⌘S`」與 macOS 的「取代 `⌘H`」其實會被 ToolDock 選單攔截（分別開啟擴充商店、隱藏 ToolDock），所以預設改為 `⌥⌘S` 與 `⌥⌘F`。
 
@@ -234,15 +257,28 @@ backend/
   classfile.js  .class 解析，沒有 Java 時顯示類別結構
   git.js        git status 解析、比對兩側的內容、還原、檔案歷史
   project.js    接收 Git 工具的專案交換格式 git-tool.project
+  java/
+    jdks.js     找電腦上的 JDK、讀版本
+    props.js    專案的 .devloop 設定（JDK、VM 選項、程式參數）
+    build.js    Maven classpath 快取、javac 增量編譯
+    run.js      執行 main 與 JUnit、偵錯啟動、附加、主控台
+    jdwp.js     JDWP 協定用戶端（不依賴套件）
+    debugger.js 中斷點、步進、堆疊、變數與物件展開
 ui/
   index.html    畫面
   app.css       樣式（含深淺色語法顏色與差異配色）
   app.js        專案、檔案樹、編輯器、分頁、尋找取代、跨檔案搜尋、Git、差異比對、還原與檔案歷史
+  java.js       Java 行號列（▶、中斷點）、執行面板（主控台、偵錯、測試）、Java 環境
   code-core.js  純函式：語言判斷、高亮分行、縮排、註解、Myers 差異比對、搜尋與取代、檔案篩選樣式、定義規則與排序
 vendor/
   cfr-0.152.jar CFR 反編譯器（MIT 授權，見 vendor/README.md 與 CFR-LICENSE.txt）
+  junit-platform-console-standalone-1.11.4.jar  JUnit Console Launcher（EPL-2.0，見 JUNIT-LICENSE.md）
 test/
 ```
+
+## Java 自動更新工具（java-devloop）
+
+`java-devloop/` 是獨立的 Java 工具，不屬於這個擴充，也不會打包進 `.tbx`。它是給 Spring Boot 專案用的本機常駐服務：第一次用 mvn 建置，之後的異動用 javac 增量編譯並打包成新 jar；最後一次異動後 30 秒沒有新異動，才交換 jar、重啟子程序。另外提供父子程序管理、偵錯埠、JUnit、設定檔與網頁介面。使用方式見 [java-devloop/README.md](java-devloop/README.md)，設計與性能評估見 [docs/design/2026-12-15-java-devloop.md](docs/design/2026-12-15-java-devloop.md)。
 
 ## 授權
 

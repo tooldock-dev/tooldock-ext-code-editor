@@ -258,6 +258,8 @@ class CodeView {
     this.sels = null; // 多游標：兩個以上的選取時才有值（見〈多游標與列選取〉）
     this.colBox = null; // 列選取的矩形：{ aLine, aX, hLine, hX }
     bindMulti(this);
+    // 行號列（Java：中斷點、執行箭頭）；capture 搶在 textarea 移動游標之前
+    this.box.addEventListener('mousedown', (e) => { if (window.JavaUI) window.JavaUI.gutterDown(e, this); }, true);
     this.ta.addEventListener('input', () => this.onInput());
     this.ta.addEventListener('keydown', (e) => onEditorKey(e, this));
     this.ta.addEventListener('select', () => this.onCaret());
@@ -318,11 +320,12 @@ class CodeView {
     this.renderedText = text;
     const lines = C.splitHtmlLines(highlightCode(text, this.tab.lang));
     this.lineCount = lines.length;
-    this.el.style.setProperty('--gut', `calc(${String(lines.length).length}ch + 30px)`);
+    this.el.style.setProperty('--gut', `calc(${String(lines.length).length}ch + 30px + var(--gx, 0px))`);
     this.pre.innerHTML = lines.map((l) => `<div class="l">${lineHtml(l)}</div>`).join('');
     this.starts = null;
     this.curLine = -1;
     this.hitLine = -1;
+    if (window.JavaUI) window.JavaUI.decorate(this);
     this.onCaret();
     this.drawSels();
   }
@@ -1327,6 +1330,7 @@ function updateStatusBar() {
   const t = activeTab();
   const isFile = t && t.kind === 'file' && !t.unavailable;
   updateMdBar();
+  if (window.JavaUI) window.JavaUI.renderStatus();
   $('#stPath').textContent = t ? (t.file ? (relOf(t.file) ?? t.file) : t.name) : '';
   $('#stPath').title = t && t.file ? t.file : '';
   for (const id of ['#stWrap', '#stCol', '#stIndent', '#stEol', '#stLang']) $(id).hidden = !isFile;
@@ -1417,6 +1421,7 @@ async function loadProject(id, state) {
   renderSearch();
   renderProjects();
   const s = state !== undefined ? state : await td.invoke('selectProject', st.pid);
+  if (window.JavaUI) window.JavaUI.loadState(st.pid && s ? s.breakpoints : null);
   if (!st.pid) { renderTree(); renderGit(); return; }
   st.mdModes = s && s.mdModes && typeof s.mdModes === 'object' ? { ...s.mdModes } : {};
   if (s && Array.isArray(s.expanded)) for (const r of s.expanded) st.tree.expanded.add(r);
@@ -2034,6 +2039,8 @@ async function saveState() {
     side: st.side,
     // 只記專案裡的檔案（相對路徑），最多 200 筆
     mdModes: Object.fromEntries(Object.entries(st.mdModes).filter(([k]) => !/^(\/|[a-z]:[\\/])/i.test(k)).slice(-200)),
+    // Java 中斷點：專案相對路徑 → 行號
+    breakpoints: window.JavaUI ? window.JavaUI.stateOf() : undefined,
   };
   try { await td.invoke('saveState', { id: st.pid, state }); } catch { /* 忽略 */ }
 }
@@ -3956,6 +3963,21 @@ const KEY_COMMANDS = [
     id: mdCmdId(cmd), group: 'Markdown', title, mac: MD_KEYS[cmd] ? [MD_KEYS[cmd]] : [], win: MD_KEYS[cmd] ? [MD_KEYS[cmd]] : [],
     editor: true, when: () => mdEditable(codeTab()), run: () => mdFormatAtCaret(cmd),
   })),
+  // 執行與偵錯（Java）：Windows／Linux 和 IntelliJ 相同；macOS 用 IntelliJ 的 macOS 鍵盤配置
+  { id: 'javaRunAtCaret', group: '執行與偵錯', title: '執行游標所在的 main／測試', mac: ['Ctrl+Shift+R'], win: ['Ctrl+Shift+F10'], run: () => JavaUI.runAtCaret(false) },
+  { id: 'javaDebugAtCaret', group: '執行與偵錯', title: '偵錯游標所在的 main／測試', mac: ['Ctrl+Shift+D'], win: ['Ctrl+Shift+F9'], run: () => JavaUI.runAtCaret(true) },
+  { id: 'javaRerun', group: '執行與偵錯', title: '重新執行上一次', mac: ['Ctrl+R'], win: ['Shift+F10'], run: () => JavaUI.rerun(false) },
+  { id: 'javaRedebug', group: '執行與偵錯', title: '重新偵錯上一次', mac: ['Ctrl+D'], win: ['Shift+F9'], run: () => JavaUI.rerun(true) },
+  { id: 'javaStop', group: '執行與偵錯', title: '停止執行／偵錯', mac: ['Shift+F5'], win: ['Shift+F5'], when: () => JavaUI.debugging() || JavaUI._state.runs.size > 0, run: () => JavaUI.stopAll() },
+  { id: 'toggleBreakpoint', group: '執行與偵錯', title: '切換中斷點', mac: ['Mod+F8'], win: ['Mod+F8'], editor: true, run: () => JavaUI.toggleBreakpointAtCaret() },
+  { id: 'dbgStepOver', group: '執行與偵錯', title: '偵錯：跳過（執行下一行）', mac: ['F8'], win: ['F8', 'F10'], when: () => JavaUI.paused(), run: () => JavaUI.debugOp('over') },
+  { id: 'dbgStepInto', group: '執行與偵錯', title: '偵錯：進入方法', mac: ['F7'], win: ['F7', 'F11'], when: () => JavaUI.paused(), run: () => JavaUI.debugOp('into') },
+  { id: 'dbgStepOut', group: '執行與偵錯', title: '偵錯：跳出方法', mac: ['Shift+F8'], win: ['Shift+F8', 'Shift+F11'], when: () => JavaUI.paused(), run: () => JavaUI.debugOp('out') },
+  { id: 'dbgResume', group: '執行與偵錯', title: '偵錯：繼續執行', mac: ['F9', 'Mod+Alt+R'], win: ['F9'], when: () => JavaUI.paused(), run: () => JavaUI.debugOp('resume') },
+  { id: 'dbgRunToCursor', group: '執行與偵錯', title: '偵錯：執行到游標', mac: ['Alt+F9'], win: ['Alt+F9'], when: () => JavaUI.paused(), run: () => JavaUI.debugOp('runTo') },
+  { id: 'dbgPause', group: '執行與偵錯', title: '偵錯：暫停程式', mac: [], win: [], when: () => JavaUI.debugging(), run: () => JavaUI.debugOp('pause') },
+  { id: 'javaPanel', group: '執行與偵錯', title: '顯示／隱藏執行面板', mac: ['Mod+J'], win: ['Mod+J'], run: () => JavaUI.showPanel() },
+  { id: 'javaEnv', group: '執行與偵錯', title: 'Java 環境（JDK、VM 選項、附加偵錯器）…', mac: [], win: [], run: () => JavaUI.openEnv() },
   { id: 'shareFile', group: '其他', title: '分享目前檔案給其他工具（Markdown、CSV、JSON）', mac: [], win: [], run: () => { const t = codeTab(); return t ? shareFile(t.file) : notice('請先開啟檔案'); } },
   { id: 'toggleMdPreview', group: '其他', title: '切換 Markdown／SVG 預覽', mac: ['Mod+Shift+V'], win: ['Mod+Shift+V'], run: () => toggleMdPreview() },
   { id: 'shareProject', group: '其他', title: '分享專案給其他工具…', mac: [], win: [], run: () => shareProject() },
@@ -3977,6 +3999,8 @@ const FIXED_KEYS = [
   [`Enter／${IS_MAC ? '⌘' : 'Ctrl'}+Enter`, '尋找列的取代框：取代一個／全部取代'],
   ['↑↓、Enter、空白鍵、Delete', '專案搜尋結果：瀏覽、開啟、勾選、從清單移除'],
   ['↑↓、Enter', '定義清單：選擇、開啟'],
+  ['點行號（Java）', '放／取消中斷點；右鍵有更多選項'],
+  ['點 ▶（Java）', '執行或偵錯 main、JUnit 測試方法或整個測試類別'],
 ];
 
 const keys = { overrides: {}, map: null, rec: null };
@@ -4211,7 +4235,7 @@ async function gotoLine() {
 }
 
 function onKeyDown(e) {
-  if (!$('#modal').hidden || keys.rec) return;
+  if (!$('#modal').hidden || keys.rec || !$('#javaEnv').hidden) return;
   if (!$('#keysPanel').hidden) {
     if (e.key === 'Escape') { e.preventDefault(); closeKeysPanel(); }
     return;

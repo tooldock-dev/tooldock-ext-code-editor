@@ -4,3 +4,4 @@ dist/
 .DS_Store
 # 簽章私鑰，絕不提交
 tooldock-signing-key*.pem
+java-devloop/target/

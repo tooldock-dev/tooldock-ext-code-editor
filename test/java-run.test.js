@@ -1,0 +1,263 @@
+'use strict';
+// Java 執行與測試：專案設定檔、JDK 偵測、編譯、執行 main、JUnit、偵錯測試方法（用真的 JDK 8／21）
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFileSync } = require('child_process');
+const props = require('../backend/java/props');
+const jdks = require('../backend/java/jdks');
+const { build, layout, sourceRootOf } = require('../backend/java/build');
+const { JavaRunner, parseJUnitXml } = require('../backend/java/run');
+
+const tmp = (p) => fs.mkdtempSync(path.join(os.tmpdir(), p));
+const write = (f, t) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, t); };
+const HOMES = { 21: '/usr/lib/jvm/java-21-openjdk-amd64', 8: '/usr/lib/jvm/java-8-openjdk-amd64' };
+const have = (v) => fs.existsSync(path.join(HOMES[v], 'bin', 'javac'));
+const hasMvn = (() => { try { execFileSync('mvn', ['-v'], { stdio: 'ignore' }); return true; } catch { return false; } })();
+
+test('專案設定檔：放在 .devloop，保留其他設定與註解，Windows 路徑正確跳脫', () => {
+  const root = tmp('props-');
+  write(path.join(root, '.devloop', 'devloop.properties'), '# devloop\nquiet=30\nmainClass=demo.App\n');
+  const cfg = props.save(root, { javaHome: 'C:\\Program Files\\Java\\jdk1.8.0_392', vmOptions: '-Xmx512m -Dname="a b"', programArgs: '' });
+  assert.strictEqual(cfg.javaHome, 'C:\\Program Files\\Java\\jdk1.8.0_392');
+  const text = fs.readFileSync(path.join(root, '.devloop', 'devloop.properties'), 'utf8');
+  assert.match(text, /^# devloop$/m);
+  assert.match(text, /^quiet=30$/m);
+  assert.match(text, /^javaHome=C:\\\\Program Files\\\\Java\\\\jdk1\.8\.0_392$/m);
+  assert.strictEqual(props.load(root).vmOptions, '-Xmx512m -Dname="a b"');
+  assert.deepStrictEqual(fs.readdirSync(root), ['.devloop']);
+  assert.match(fs.readFileSync(path.join(root, '.devloop', '.gitignore'), 'utf8'), /^run\/$/m);
+  // 清空就刪掉那一行
+  props.save(root, { javaHome: '' });
+  assert.doesNotMatch(fs.readFileSync(path.join(root, '.devloop', 'devloop.properties'), 'utf8'), /javaHome/);
+  assert.match(fs.readFileSync(path.join(root, '.devloop', 'devloop.properties'), 'utf8'), /mainClass=demo\.App/);
+});
+
+test('properties 解析：跳脫、續行、冒號', () => {
+  assert.deepStrictEqual(props.parse('a=1\nb : x\\\n  y\nc\\ d=\\u4e2d\n! note\n'), { a: '1', b: 'xy', 'c d': '中' });
+});
+
+test('命令列參數與環境變數', () => {
+  assert.deepStrictEqual(props.splitArgs('-Xmx1g  -Dx="a b" \'c d\' e'), ['-Xmx1g', '-Dx=a b', 'c d', 'e']);
+  assert.deepStrictEqual(props.parseEnv('A=1;B = x=y\nC='), { A: '1', B: 'x=y', C: '' });
+});
+
+test('JUnit XML 報表', () => {
+  const r = parseJUnitXml(`<testsuite><testcase name="ok()" classname="a.T" time="0.01"/>
+<testcase name="bad()" classname="a.T" time="0.2"><failure message="expected: &lt;1&gt; but was: &lt;2&gt;" type="AssertionFailedError">trace
+</failure></testcase><testcase name="skip()" classname="a.T"><skipped message="off"/></testcase></testsuite>`);
+  assert.deepStrictEqual(r.map((t) => [t.name, t.status]), [['ok()', 'passed'], ['bad()', 'failed'], ['skip()', 'skipped']]);
+  assert.strictEqual(r[1].message, 'expected: <1> but was: <2>');
+  assert.strictEqual(r[1].detail, 'trace');
+});
+
+test('JDK 偵測與路徑正規化', { skip: !have(21) && !have(8) }, async () => {
+  const list = await jdks.discover();
+  for (const v of [21, 8]) if (have(v)) assert.ok(list.some((j) => j.feature === v && j.javac), `找到 JDK ${v}`);
+  assert.strictEqual(jdks.feature('1.8.0_392'), 8);
+  assert.strictEqual(jdks.feature('21.0.2'), 21);
+  if (have(8)) {
+    const j = await jdks.inspect(path.join(HOMES[8], 'jre', 'bin', 'java'));
+    assert.strictEqual(j.home, HOMES[8]);
+    assert.strictEqual(j.feature, 8);
+  }
+  const bad = await jdks.discover(['/no/such/jdk']);
+  assert.ok(bad.find((j) => j.missing && j.custom));
+});
+
+test('原始碼資料夾由 package 推算', () => {
+  const root = tmp('sr-');
+  write(path.join(root, 'code', 'a', 'b', 'X.java'), 'package a.b; class X {}');
+  assert.strictEqual(sourceRootOf(path.join(root, 'code', 'a', 'b', 'X.java')), path.join(root, 'code'));
+  const lay = layout(root, path.join(root, 'code', 'a', 'b', 'X.java'));
+  assert.strictEqual(lay.kind, 'plain');
+  assert.deepStrictEqual(lay.sources, [path.join(root, 'code')]);
+  assert.strictEqual(lay.out, path.join(root, '.devloop', 'run', 'classes'));
+});
+
+/** 一般專案：src/ 主程式（Java 8 語法），test/ 測試 */
+function plainProject() {
+  const root = tmp('plain-');
+  write(path.join(root, 'src', 'demo', 'Calc.java'), `package demo;
+
+public class Calc {
+    public static int add(int a, int b) { return a + b; }
+    public static String greet(String n) { return "哈囉 " + n; }
+}
+`);
+  write(path.join(root, 'src', 'demo', 'Main.java'), `package demo;
+
+public class Main {
+    public static void main(String[] args) throws Exception {
+        System.out.println(Calc.greet(args.length > 0 ? args[0] : "world") + " java=" + System.getProperty("java.specification.version") + " x=" + System.getProperty("x"));
+        java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(System.in, "UTF-8"));
+        System.out.println("輸入：" + in.readLine());
+    }
+}
+`);
+  write(path.join(root, 'src', 'demo', 'res.txt'), 'x');
+  write(path.join(root, 'test', 'demo', 'CalcTest.java'), `package demo;
+
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+class CalcTest {
+    @Test
+    void adds() {
+        int sum = Calc.add(2, 3);
+        assertEquals(5, sum);
+    }
+
+    @Test
+    void broken() {
+        assertEquals(6, Calc.add(2, 3), "故意失敗");
+    }
+}
+`);
+  return root;
+}
+
+function collect(runner, runId) {
+  const out = [];
+  const results = [];
+  let diagnostics = null;
+  runner.on('output', (e) => { if (e.runId === runId()) out.push(e.text); });
+  runner.on('tests', (e) => { if (e.runId === runId()) results.push(...e.results); });
+  runner.on('diagnostics', (e) => { if (e.runId === runId()) diagnostics = e.diagnostics; });
+  const done = new Promise((resolve) => runner.on('run', (e) => {
+    if (e.runId === runId() && (e.state === 'exited' || e.state === 'failed')) resolve(e);
+  }));
+  return { text: () => out.join(''), results, done, diagnostics: () => diagnostics };
+}
+
+for (const v of [8, 21]) {
+  test(`一般專案 JDK ${v}：執行 main（參數、VM 選項、主控台輸入）、JUnit、編譯錯誤`, { skip: !have(v), timeout: 120000 }, async () => {
+    const root = plainProject();
+    props.save(root, { javaHome: HOMES[v], vmOptions: '-Dx=yes', programArgs: '"小明 同學"' });
+    const runner = new JavaRunner({ resolveJdk: async (r) => jdks.inspect(props.load(r).javaHome) });
+    let id = 0;
+    const c = collect(runner, () => id);
+    const info = await runner.start({ root, file: path.join(root, 'src', 'demo', 'Main.java'), kind: 'main', className: 'demo.Main' });
+    id = info.runId;
+    // 等程式跑起來再輸入
+    for (let i = 0; i < 200 && !/哈囉/.test(c.text()); i++) await new Promise((r) => setTimeout(r, 50));
+    runner.input(id, '你好\n');
+    const end = await c.done;
+    assert.strictEqual(end.exitCode, 0, c.text());
+    assert.match(c.text(), new RegExp(`哈囉 小明 同學 java=${v === 8 ? '1.8' : '21'} x=yes`));
+    assert.match(c.text(), /輸入：你好/);
+    assert.ok(fs.existsSync(path.join(root, '.devloop', 'run', 'classes', 'demo', 'Main.class')));
+    assert.ok(fs.existsSync(path.join(root, '.devloop', 'run', 'classes', 'demo', 'res.txt')) === false); // src/ 不是資源資料夾
+
+    // JUnit：一個通過、一個失敗
+    const r2 = new JavaRunner({ resolveJdk: async () => jdks.inspect(HOMES[v]) });
+    let id2 = 0;
+    const c2 = collect(r2, () => id2);
+    id2 = (await r2.start({ root, file: path.join(root, 'test', 'demo', 'CalcTest.java'), kind: 'test', className: 'demo.CalcTest' })).runId;
+    const end2 = await c2.done;
+    assert.deepStrictEqual(c2.results.map((t) => [t.name, t.status]).sort(), [['adds()', 'passed'], ['broken()', 'failed']], c2.text());
+    assert.match(c2.results.find((t) => t.status === 'failed').message, /故意失敗/);
+    assert.deepStrictEqual(end2.tests, { total: 2, failed: 1, skipped: 0 });
+
+    // 只跑一個方法
+    const r3 = new JavaRunner({ resolveJdk: async () => jdks.inspect(HOMES[v]) });
+    let id3 = 0;
+    const c3 = collect(r3, () => id3);
+    id3 = (await r3.start({ root, file: path.join(root, 'test', 'demo', 'CalcTest.java'), kind: 'test', className: 'demo.CalcTest', method: 'adds' })).runId;
+    const end3 = await c3.done;
+    assert.strictEqual(end3.exitCode, 0);
+    assert.deepStrictEqual(c3.results.map((t) => t.status), ['passed']);
+
+    // 編譯錯誤：回報檔案與行號，不執行
+    const calc = path.join(root, 'src', 'demo', 'Calc.java');
+    fs.writeFileSync(calc, fs.readFileSync(calc, 'utf8').replace('return a + b;', 'return a + ;'));
+    const r4 = new JavaRunner({ resolveJdk: async () => jdks.inspect(HOMES[v]) });
+    let id4 = 0;
+    const c4 = collect(r4, () => id4);
+    id4 = (await r4.start({ root, file: path.join(root, 'src', 'demo', 'Main.java'), kind: 'main', className: 'demo.Main' })).runId;
+    const end4 = await c4.done;
+    assert.strictEqual(end4.state, 'failed');
+    assert.ok(c4.diagnostics().some((d) => d.file === calc && d.line === 4), JSON.stringify(c4.diagnostics()));
+  });
+}
+
+test('偵錯 JUnit 測試方法：停在中斷點、看變數、繼續到結束', { skip: !have(21), timeout: 120000 }, async () => {
+  const root = plainProject();
+  const runner = new JavaRunner({ resolveJdk: async () => jdks.inspect(HOMES[21]) });
+  const file = path.join(root, 'test', 'demo', 'CalcTest.java');
+  await runner.setBreakpoints(file, [10]);
+  let id = 0;
+  const c = collect(runner, () => id);
+  const stopped = new Promise((resolve) => runner.on('debug', (e) => { if (e.type === 'stopped') resolve(e); }));
+  id = (await runner.start({ root, file, kind: 'test', className: 'demo.CalcTest', method: 'adds', debug: true })).runId;
+  const s = await stopped;
+  assert.strictEqual(s.frames[0].line, 10);
+  assert.strictEqual(s.frames[0].file, file);
+  const vars = await runner.debug(id, 'variables', { handle: s.frames[0].handle });
+  assert.strictEqual(vars.find((x) => x.name === 'sum').value, '5');
+  await runner.debug(id, 'resume');
+  const end = await c.done;
+  assert.strictEqual(end.exitCode, 0);
+  assert.deepStrictEqual(c.results.map((t) => t.status), ['passed']);
+});
+
+test('Maven 專案：mvn 取得相依套件一次（快取），javac 編譯到 target/，跑 JUnit 5', { skip: !hasMvn || !have(21), timeout: 300000 }, async () => {
+  const root = tmp('mvn-');
+  write(path.join(root, 'pom.xml'), `<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>demo</groupId><artifactId>m</artifactId><version>1</version>
+  <properties><maven.compiler.release>17</maven.compiler.release><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>
+  <dependencies>
+    <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.11.4</version><scope>test</scope></dependency>
+  </dependencies>
+</project>
+`);
+  write(path.join(root, 'src', 'main', 'java', 'm', 'Box.java'), 'package m;\npublic record Box(int v) { public int twice() { return v * 2; } }\n');
+  write(path.join(root, 'src', 'main', 'resources', 'app.txt'), 'hi');
+  write(path.join(root, 'src', 'test', 'java', 'm', 'BoxTest.java'), 'package m;\nimport org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass BoxTest {\n  @Test void twice() { assertEquals(4, new Box(2).twice()); }\n}\n');
+  const jdk = await jdks.inspect(HOMES[21]);
+  const lines = [];
+  const b = await build({ projectRoot: root, file: path.join(root, 'src', 'test', 'java', 'm', 'BoxTest.java'), jdk, tests: true, log: (l) => lines.push(l) });
+  assert.strictEqual(b.layout.kind, 'maven');
+  assert.ok(b.deps.some((d) => /junit-jupiter-api/.test(d)));
+  assert.ok(fs.existsSync(path.join(root, 'target', 'classes', 'm', 'Box.class')));
+  assert.ok(fs.existsSync(path.join(root, 'target', 'classes', 'app.txt')));
+  assert.ok(fs.existsSync(path.join(root, 'target', 'test-classes', 'm', 'BoxTest.class')));
+  assert.ok(fs.existsSync(path.join(root, '.devloop', 'run', 'test.cp')));
+  // 第二次：不跑 mvn、不編譯
+  const lines2 = [];
+  const b2 = await build({ projectRoot: root, file: path.join(root, 'src', 'test', 'java', 'm', 'BoxTest.java'), jdk, tests: true, log: (l) => lines2.push(l) });
+  assert.strictEqual(b2.compiled, 0);
+  assert.ok(!lines2.some((l) => /Maven/.test(l)), lines2.join('\n'));
+  // 改了 Box：Box 與用到它的 BoxTest 都重新編譯
+  await new Promise((r) => setTimeout(r, 20));
+  write(path.join(root, 'src', 'main', 'java', 'm', 'Box.java'), 'package m;\npublic record Box(int v) { public int twice() { return v + v; } }\n');
+  const b3 = await build({ projectRoot: root, file: path.join(root, 'src', 'test', 'java', 'm', 'BoxTest.java'), jdk, tests: true });
+  assert.strictEqual(b3.compiled, 2);
+
+  const runner = new JavaRunner({ resolveJdk: async () => jdk });
+  let id = 0;
+  const c = collect(runner, () => id);
+  id = (await runner.start({ root, file: path.join(root, 'src', 'test', 'java', 'm', 'BoxTest.java'), kind: 'test', className: 'm.BoxTest' })).runId;
+  const end = await c.done;
+  assert.strictEqual(end.exitCode, 0, c.text());
+  assert.deepStrictEqual(c.results.map((t) => [t.name, t.status]), [['twice()', 'passed']]);
+});
+
+test('換 JDK（21 → 8）時全部重新編譯，舊版 JVM 才讀得了', { skip: !have(21) || !have(8), timeout: 120000 }, async () => {
+  const root = plainProject();
+  const file = path.join(root, 'src', 'demo', 'Main.java');
+  const b1 = await build({ projectRoot: root, file, jdk: await jdks.inspect(HOMES[21]) });
+  assert.ok(b1.compiled > 0);
+  const major = () => fs.readFileSync(path.join(root, '.devloop', 'run', 'classes', 'demo', 'Main.class')).readUInt16BE(6);
+  assert.strictEqual(major(), 65);
+  const lines = [];
+  const b2 = await build({ projectRoot: root, file, jdk: await jdks.inspect(HOMES[8]), log: (l) => lines.push(l) });
+  assert.ok(b2.compiled > 0, lines.join('\n'));
+  assert.ok(lines.some((l) => /JDK 或編譯設定改變/.test(l)));
+  assert.strictEqual(major(), 52);
+  const b3 = await build({ projectRoot: root, file, jdk: await jdks.inspect(HOMES[8]) });
+  assert.strictEqual(b3.compiled, 0);
+});
