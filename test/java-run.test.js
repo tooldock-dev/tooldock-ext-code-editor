@@ -62,6 +62,57 @@ test('Maven：多模組專案找最上層的 pom（中間資料夾可以沒有 p
   assert.strictEqual(reactorOf(root), R);
 });
 
+test('Maven：pom 的 sourceDirectory（父 pom 繼承、屬性、build-helper）與資源資料夾', () => {
+  const root = tmp('srcdir-');
+  write(path.join(root, 'pom.xml'), `<project><artifactId>top</artifactId><packaging>pom</packaging>
+    <properties><shared.dir>src/common</shared.dir></properties>
+    <modules><module>mods/core</module><module>samples</module></modules>
+    <build><pluginManagement><plugins><plugin><artifactId>build-helper-maven-plugin</artifactId>
+      <executions><execution><goals><goal>add-source</goal></goals><configuration><sources><source>nope</source></sources></configuration></execution></executions>
+    </plugin></plugins></pluginManagement></build></project>`);
+  write(path.join(root, 'mods', 'core', 'pom.xml'), `<project><parent><artifactId>top</artifactId><relativePath>../../pom.xml</relativePath></parent>
+    <artifactId>core</artifactId>
+    <build>
+      <sourceDirectory>\${project.basedir}/../../src/core</sourceDirectory>
+      <!-- <sourceDirectory>old</sourceDirectory> -->
+      <resources><resource><directory>\${basedir}/../../src/core</directory></resource></resources>
+      <plugins><plugin><groupId>org.codehaus.mojo</groupId><artifactId>build-helper-maven-plugin</artifactId>
+        <executions><execution><id>a</id><phase>generate-sources</phase><goals><goal>add-source</goal></goals>
+          <configuration><sources><source>\${project.basedir}/../../\${shared.dir}</source></sources></configuration></execution>
+        <execution><id>b</id><goals><goal>add-test-source</goal></goals><configuration><sources><source>\${project.basedir}/../../test</source></sources></configuration></execution>
+        </executions></plugin></plugins>
+    </build>
+    <profiles><profile><build><sourceDirectory>profile-only</sourceDirectory></build></profile></profiles></project>`);
+  write(path.join(root, 'samples', 'pom.xml'), `<project><parent><artifactId>top</artifactId></parent><artifactId>samples</artifactId>
+    <modules><module>job</module></modules><build><sourceDirectory>\${project.basedir}/src</sourceDirectory></build></project>`);
+  write(path.join(root, 'samples', 'job', 'pom.xml'), '<project><parent><artifactId>samples</artifactId></parent><artifactId>job</artifactId></project>');
+  for (const f of ['src/core/a/Core.java', 'src/core/a/page.html', 'src/common/c/Util.java', 'test/t/CoreTest.java', 'samples/job/src/demo/Job.java']) write(path.join(root, f), f.endsWith('.java') ? `package ${f.split('/').slice(-2, -1)[0]};` : 'x');
+  const R = path.resolve(root);
+  const rel = (l) => ({ root: path.relative(R, l.root), sources: l.sources.map((d) => path.relative(R, d)), testSources: l.testSources.map((d) => path.relative(R, d)), resources: l.resources.map((d) => path.relative(R, d)) });
+
+  // 子模組用 ../../src/core，檔案往上只找得到最上層的彙總 pom，要對應回 mods/core
+  for (const f of ['src/core/a/Core.java', 'src/common/c/Util.java', 'test/t/CoreTest.java']) {
+    assert.deepStrictEqual(rel(layout(root, path.join(root, f))), {
+      root: path.join('mods', 'core'),
+      sources: [path.join('src', 'core'), path.join('src', 'common')],
+      testSources: ['test'],
+      resources: [path.join('src', 'core')],
+    }, f);
+  }
+  // sourceDirectory 從父 pom 繼承，${project.basedir} 是子模組自己
+  assert.deepStrictEqual(rel(layout(root, path.join(root, 'samples/job/src/demo/Job.java'))), {
+    root: path.join('samples', 'job'), sources: [path.join('samples', 'job', 'src')], testSources: [], resources: [],
+  });
+});
+
+test('macOS：/usr（/usr/bin/java 轉接程式）換成真正的 JDK', { skip: process.platform !== 'darwin' || !fs.existsSync('/usr/libexec/java_home') }, () => {
+  for (const p of ['/usr', '/usr/bin', '/usr/bin/java']) {
+    const h = jdks.normalizeHome(p);
+    assert.notStrictEqual(h, '/usr');
+    assert.ok(fs.existsSync(path.join(h, 'bin', 'javac')), h);
+  }
+});
+
 test('properties 解析：跳脫、續行、冒號', () => {
   assert.deepStrictEqual(props.parse('a=1\nb : x\\\n  y\nc\\ d=\\u4e2d\n! note\n'), { a: '1', b: 'xy', 'c d': '中' });
 });

@@ -17,6 +17,7 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { exe, feature } = require('./jdks');
 const props = require('./props');
+const pomFile = require('./pom');
 
 const WIN = process.platform === 'win32';
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'target', 'build', 'out', '.devloop', '.idea', '.gradle', 'bin']);
@@ -86,14 +87,36 @@ function pomSettings(pom) {
  * 專案（或模組）的編譯配置。
  * @returns {{ kind, root, sources, testSources, resources, testResources, out, testOut, work, pom? }}
  */
+/**
+ * 檔案屬於哪個 Maven 模組：往上找到的 pom.xml；檔案不在它的原始碼資料夾裡時（例如最上層的彙總 pom，
+ * 或子模組用 sourceDirectory 指到別處），改找同一個多模組專案裡原始碼資料夾包含這個檔案的模組
+ */
+function mavenModuleOf(projectRoot, file) {
+  const near = findModule(projectRoot, file);
+  if (!near) return null;
+  const f = path.resolve(file);
+  const roots = (l) => (l ? [...l.sources, ...l.testSources] : []);
+  const nearLay = pomFile.sourceLayout(near);
+  if (roots(nearLay).some((r) => pomFile.inside(r, f))) return { mod: near, lay: nearLay };
+  let best = null;
+  for (const m of pomFile.allModules(reactorOf(near))) {
+    const l = m === path.resolve(near) ? nearLay : pomFile.sourceLayout(m);
+    for (const r of roots(l)) {
+      if (pomFile.inside(r, f) && (!best || r.length > best.len)) best = { mod: m, lay: l, len: r.length };
+    }
+  }
+  return best || { mod: near, lay: nearLay };
+}
+
 function layout(projectRoot, file) {
-  const mod = findModule(projectRoot, file);
-  if (mod) {
+  const found = mavenModuleOf(projectRoot, file);
+  if (found) {
+    const { mod, lay: src } = found;
     const s = (p) => path.join(mod, ...p.split('/'));
     return {
       kind: 'maven', root: mod, pom: path.join(mod, 'pom.xml'),
-      sources: [s('src/main/java')].filter(isDir), testSources: [s('src/test/java')].filter(isDir),
-      resources: [s('src/main/resources')].filter(isDir), testResources: [s('src/test/resources')].filter(isDir),
+      sources: src.sources.filter(isDir), testSources: src.testSources.filter(isDir),
+      resources: src.resources.filter(isDir), testResources: src.testResources.filter(isDir),
       out: s('target/classes'), testOut: s('target/test-classes'), work: path.join(mod, props.DIR, 'run'),
     };
   }
@@ -181,13 +204,7 @@ function mavenCommand(mod, env = process.env) {
   return { cmd: name, shell: WIN };
 }
 
-/** pom.xml 的 <modules> 列出的子模組資料夾 */
-function pomModules(dir) {
-  try {
-    const text = fs.readFileSync(path.join(dir, 'pom.xml'), 'utf8').replace(/<!--[\s\S]*?-->/g, '');
-    return [...text.matchAll(/<module>\s*([^<]+?)\s*<\/module>/g)].map((m) => path.resolve(dir, m[1]));
-  } catch { return []; }
-}
+const pomModules = pomFile.modules;
 
 /** 多模組專案：往上找把這個模組列在 <modules> 裡的最上層 pom.xml；不是子模組時就是模組自己 */
 function reactorOf(mod) {
@@ -280,6 +297,7 @@ function copyResources(resRoots, out) {
   let n = 0;
   for (const r of resRoots) {
     for (const f of walk(r, '')) {
+      if (f.endsWith('.java')) continue; // 資源資料夾和原始碼資料夾相同時（sourceDirectory 指到同一處），不複製原始碼
       const to = path.join(out, path.relative(r, f));
       if (mtime(f) > mtime(to)) {
         fs.mkdirSync(path.dirname(to), { recursive: true });
