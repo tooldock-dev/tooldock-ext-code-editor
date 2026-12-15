@@ -154,7 +154,9 @@
   function runMenu(e, targets, file) {
     const items = [];
     for (const tg of targets) items.push(...runItems(tg, file));
-    items.push('-', ['Java 環境…', () => openEnv()]);
+    items.push('-');
+    if (J.env && J.env.kind === 'maven') items.push(['📦 同步 Maven 相依套件', () => syncMaven(file)]);
+    items.push(['Java 環境…', () => openEnv()]);
     contextMenu(e, items);
   }
 
@@ -219,7 +221,18 @@
     J.last = { ...args, tg };
     showPanel(true);
     const info = await td.invoke('javaRun', args);
-    track(info);
+    adopt(info);
+    select(info.runId, 'console');
+  }
+
+  /** 手動同步 Maven 相依套件：獨立的工作（自己的分頁），不執行程式 */
+  async function syncMaven(file) {
+    if (!st.pid) { notice('請先開啟專案'); return; }
+    const t = codeTab();
+    const f = file || (isJava(t) ? t.file : '');
+    showPanel(true);
+    const info = await td.invoke('javaMavenSync', { id: st.pid, file: f });
+    adopt(info);
     select(info.runId, 'console');
   }
 
@@ -242,6 +255,9 @@
 
   const isLive = (r) => ['building', 'running', 'waiting'].includes(r.info.state);
   const pausedRun = () => { const r = J.runs.get(J.cur); if (r && r.stopped) return r; return [...J.runs.values()].find((x) => x.stopped) || null; };
+
+  /** invoke 回傳的是開始時的狀態：事件可能比它先到（例如已經在等 Maven 同步），已有較新的狀態時不覆蓋 */
+  function adopt(info) { return J.runs.get(info.runId) || track(info); }
 
   function track(info) {
     let r = J.runs.get(info.runId);
@@ -421,7 +437,8 @@
       const i = r.info;
       const icon = r.stopped ? '⏸' : i.state === 'exited' ? (i.exitCode === 0 ? '✔' : '■') : STATE_ICON[i.state] || '';
       const cls = r.stopped ? 'paused' : i.state === 'exited' ? (i.exitCode === 0 ? 'ok' : 'bad') : i.state;
-      return `<button class="rp-tab${id === J.cur ? ' on' : ''}" data-run="${id}" title="${esc(i.className || i.title)}${i.jdk ? `（JDK ${esc(i.jdk)}）` : ''}"><span class="st ${cls}">${icon}</span>${i.debug ? '🐞 ' : ''}${esc(i.title)}<span class="x" data-close="${id}" title="關閉">✕</span></button>`;
+      const tip = i.kind === 'maven' ? `mvn dependency:build-classpath：${i.module || ''}` : (i.className || i.title);
+      return `<button class="rp-tab${id === J.cur ? ' on' : ''}" data-run="${id}" title="${esc(tip)}${i.jdk ? `（JDK ${esc(i.jdk)}）` : ''}"><span class="st ${cls}">${icon}</span>${i.debug ? '🐞 ' : ''}${i.kind === 'maven' ? '📦 ' : ''}${esc(i.title)}<span class="x" data-close="${id}" title="關閉">✕</span></button>`;
     }).join('') || '<span class="rp-empty">在 main 或測試旁的 ▶ 選擇執行或偵錯</span>';
     const r = J.runs.get(J.cur);
     const live = r && isLive(r);
@@ -498,7 +515,7 @@
     }
     pre.innerHTML = merged.map(([s, t]) => `<span class="o-${s}">${linkify(t)}</span>`).join('');
     pre.scrollTop = pre.scrollHeight;
-    const live = r.info.state === 'running' && r.info.kind !== 'attach';
+    const live = r.info.state === 'running' && r.info.kind !== 'attach' && r.info.kind !== 'maven';
     $('#rpIn').hidden = !live;
   }
 
@@ -613,7 +630,8 @@
     $('#jeNow').textContent = env.error ? env.error : cur ? `目前使用 JDK ${cur.version}（${{ project: '專案設定', setting: '擴充設定「java 執行檔」', JAVA_HOME: 'JAVA_HOME', auto: '自動選擇' }[cur.source] || ''}）：${cur.home}` : '找不到 JDK：請安裝 JDK 或按「加入 JDK…」';
     $('#jeNow').classList.toggle('err', !!env.error || !cur);
     for (const k of ['vmOptions', 'programArgs', 'testVmOptions', 'env', 'workDir']) $(`#je-${k}`).value = c[k] || '';
-    $('#jeWhere').textContent = `設定存在專案的 ${env.configDir}（JDK 寫在 devloop.properties，和 devloop 共用；其他寫在 editor.properties）。${env.kind === 'maven' ? 'Maven 專案：第一次執行會用 mvn 取得相依套件，之後只用 javac 編譯改過的檔案。' : '一般專案：lib/、libs/ 裡的 jar 會加入 classpath。'}`;
+    $('#jeWhere').textContent = `設定存在專案的 ${env.configDir}（JDK 寫在 devloop.properties，和 devloop 共用；其他寫在 editor.properties）。${env.kind === 'maven' ? 'Maven 專案：相依套件由獨立的「📦 Maven 相依套件」工作用 mvn 取得（第一次或 pom.xml 改過時執行會自動啟動並等它完成，也可以按下方按鈕手動同步）；執行本身只用 javac 編譯改過的檔案。' : '一般專案：lib/、libs/ 裡的 jar 會加入 classpath。'}`;
+    $('#jeMvn').hidden = env.kind !== 'maven';
     $('#jeHost').value = store.get('attachHost', '127.0.0.1');
     $('#jePort').value = store.get('attachPort', 5005);
     box.hidden = false;
@@ -649,7 +667,7 @@
     closeEnv();
     showPanel(true);
     const info = await td.invoke('javaAttach', { id: st.pid, host, port, reattach: $('#jeReattach').checked });
-    track(info);
+    adopt(info);
     select(info.runId, 'debug');
   }
 
@@ -795,6 +813,7 @@
     $('#jeAdd').onclick = () => addJdk().catch(fail);
     $('#jeRefresh').onclick = async () => { await loadEnv(true); await openEnv(); notice(`找到 ${J.env.jdks.filter((j) => !j.missing).length} 個 JDK`); };
     $('#jeAttach').onclick = () => attach().catch(fail);
+    $('#jeMvn').onclick = () => { closeEnv(); syncMaven().catch(fail); };
     $('#javaEnv').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeEnv(); } });
     // 行號列的右鍵選單
     $('#stage').addEventListener('contextmenu', (e) => {
