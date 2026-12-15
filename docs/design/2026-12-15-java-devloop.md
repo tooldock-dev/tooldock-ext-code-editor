@@ -273,3 +273,20 @@ API：`GET /api/status`、`/api/metrics`、`/api/log?after=N`、`/api/config?pro
 - 程式碼編輯器擴充呼叫 `/api/status` 在狀態列顯示「新 jar 已完成，N 秒後重啟」，並提供「立即重啟」。
 - 多模組 Maven 專案：依模組分別維護 staging，執行模組的 classpath 改用其他模組的 staging。
 - 依賴分析：改了 `static final` 常數或公開簽章時，自動重編引用它的類別。
+
+## 編輯器裡的執行與偵錯
+
+devloop 負責「改了就自動重啟」，編輯器負責「在程式碼上直接執行、測試、偵錯」。兩者共用專案的 `.devloop/` 設定資料夾，所以同一個專案的 JDK 只設定一次。
+
+| 需求 | 做法 |
+|---|---|
+| 每個專案指定 JDK（8、21 並存） | `.devloop/devloop.properties` 的 `javaHome`；編輯器的「Java 環境」選單列出自動找到的 JDK。版本讀 JDK 的 `release` 檔，沒有時執行 `java -version`。換 JDK 時以 `.devloop/run/build.stamp` 判斷，全部重新編譯，避免 JDK 8 讀到 JDK 21 編的 class（major 65）。 |
+| JUnit 程式上直接執行測試 | `code-core.javaRunTargets` 找出 `@Test` 等方法與測試類別，行號旁顯示 ▶。執行時用內附的 JUnit Console Launcher（`--select-method`／`--select-class`），結果讀 XML 報表。 |
+| Run 與 Debug 自由選擇 | ▶ 的選單、右鍵、快捷鍵都分成執行與偵錯；面板可以「重新執行」「重新偵錯」上一次。 |
+| 一般 main 也有箭頭 | 同一個函式找 `static void main(String[]…)` 與 Java 25 的 `void main()`。 |
+| 偵錯時看物件內的參數 | 自己實作的 JDWP 用戶端（`backend/java/jdwp.js`，不依賴套件），變數樹以 handle 延遲展開：物件欄位（含父類別）、陣列（每次 200 個）、`List`／`Map`（只對 `java.util` 類別呼叫 `toArray()`、`entrySet()`，單執行緒呼叫，其他執行緒保持暫停）。 |
+| F8、F9 等快捷鍵 | 和 IntelliJ 相同；偵錯鍵只在暫停時攔截，可以在快捷鍵面板修改。 |
+
+偵錯啟動時 JVM 以 `server=n` 連回編輯器在 `127.0.0.1` 開的隨機埠，不需要先找空的連接埠；附加模式連到 devloop 的 5005，devloop 重啟應用程式後每秒重試，自動重新附加。classpath 以 `CLASSPATH` 環境變數傳入（JDK 8 的 `java` 不支援 `@argfile`，Windows 命令列有長度限制）；主控台固定用 UTF-8（`file.encoding`、`stdout.encoding`，Linux 語系不是 UTF-8 時補 `LC_ALL=C.UTF-8`）。
+
+測試（`test/jdwp.test.js`、`test/java-run.test.js`）用真的 JDK 21 與 JDK 8 執行：中斷點、步進進入／跳過／跳出、執行到游標、變數與物件、集合、附加到執行中的程式；一般專案與 Maven 專案的執行、主控台輸入、JUnit 通過與失敗、編譯錯誤位置、換 JDK 後重新編譯。
