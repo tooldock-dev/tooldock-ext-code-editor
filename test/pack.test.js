@@ -30,6 +30,10 @@ test('打包內容：畫面執行時載入的檔案都會打包', () => {
     'node_modules/highlight.js/es/languages/javascript.js',
     'node_modules/pdfjs-dist/build/pdf.worker.min.mjs',
     'ui/vendor/mermaid.min.js',
+    // Java 執行／偵錯：後端在執行時才載入的模組與 JUnit Console Launcher
+    'backend/java/debugger.js',
+    'vendor/junit-platform-console-standalone-1.11.4.jar',
+    'vendor/JUNIT-LICENSE.md',
   ]) assert.ok(packed.has(f), `${f} 沒有被打包`);
   for (const d of ['cmaps/', 'standard_fonts/']) {
     assert.ok([...packed].some((f) => f.startsWith(`node_modules/pdfjs-dist/${d}`)), `pdfjs-dist/${d} 沒有被打包`);
