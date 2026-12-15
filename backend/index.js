@@ -17,6 +17,7 @@ const P = require('./project');
 const preview = require('./preview');
 const jdks = require('./java/jdks');
 const javaProps = require('./java/props');
+const javaPom = require('./java/pom');
 const { JavaRunner } = require('./java/run');
 
 let ctx = null;
@@ -152,10 +153,10 @@ async function projectJdk(root) {
 function javaSourceRoots(root) {
   const out = [];
   const visit = (dir, depth) => {
-    for (const sub of ['src/main/java', 'src/test/java']) {
-      const d = path.join(dir, ...sub.split('/'));
-      if (fs.existsSync(d)) out.push(d);
-    }
+    // Maven 模組：照 pom.xml 的 sourceDirectory 等設定（可能在模組外面）
+    const lay = fs.existsSync(path.join(dir, 'pom.xml')) ? javaPom.sourceLayout(dir) : null;
+    const dirs = lay ? [...lay.sources, ...lay.testSources] : ['src/main/java', 'src/test/java'].map((sub) => path.join(dir, ...sub.split('/')));
+    for (const d of dirs) if (fs.existsSync(d) && !out.includes(d)) out.push(d);
     if (depth >= 3) return;
     let list = [];
     try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
