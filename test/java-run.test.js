@@ -245,3 +245,19 @@ test('Maven 專案：mvn 取得相依套件一次（快取），javac 編譯到 
   assert.strictEqual(end.exitCode, 0, c.text());
   assert.deepStrictEqual(c.results.map((t) => [t.name, t.status]), [['twice()', 'passed']]);
 });
+
+test('換 JDK（21 → 8）時全部重新編譯，舊版 JVM 才讀得了', { skip: !have(21) || !have(8), timeout: 120000 }, async () => {
+  const root = plainProject();
+  const file = path.join(root, 'src', 'demo', 'Main.java');
+  const b1 = await build({ projectRoot: root, file, jdk: await jdks.inspect(HOMES[21]) });
+  assert.ok(b1.compiled > 0);
+  const major = () => fs.readFileSync(path.join(root, '.devloop', 'run', 'classes', 'demo', 'Main.class')).readUInt16BE(6);
+  assert.strictEqual(major(), 65);
+  const lines = [];
+  const b2 = await build({ projectRoot: root, file, jdk: await jdks.inspect(HOMES[8]), log: (l) => lines.push(l) });
+  assert.ok(b2.compiled > 0, lines.join('\n'));
+  assert.ok(lines.some((l) => /JDK 或編譯設定改變/.test(l)));
+  assert.strictEqual(major(), 52);
+  const b3 = await build({ projectRoot: root, file, jdk: await jdks.inspect(HOMES[8]) });
+  assert.strictEqual(b3.compiled, 0);
+});

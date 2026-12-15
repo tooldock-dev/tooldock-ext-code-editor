@@ -362,3 +362,51 @@ test('快捷鍵：合併預設與自訂；同一組按鍵衝突時自訂優先�
   assert.deepEqual(m.keys.get('c'), ['Ctrl+Q']);
   assert.ok(C.sameKeys(['a', 'b'], ['a', 'b']) && !C.sameKeys(['a'], ['b']));
 });
+
+test('Java 可執行的目標：main、JUnit 測試方法、測試類別、@Nested', () => {
+  const src = `package com.demo;
+
+import org.junit.jupiter.api.*;
+
+/** class Fake { void main() {} } */
+public class AppTest {
+    String s = "@Test void nope() {}";
+    @Test
+    void first() { if (x) { foo(); } }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(ints = { 1, 2 })
+    public void second(int n) {}
+
+    void helper() {}
+
+    @Nested
+    class Inner {
+        @org.junit.jupiter.api.Test void deep() {}
+    }
+
+    public static void main(String[] args) {
+        Runnable r = new Runnable() { public void run() {} };
+    }
+}
+
+record Point(int x, int y) {
+    static void main(String... a) {}
+}
+`;
+  const t = C.javaRunTargets(src);
+  const brief = t.map((x) => `${x.line}:${x.kind}:${x.className}${x.method ? `#${x.method}` : ''}`);
+  assert.deepEqual(brief, [
+    '6:testClass:com.demo.AppTest',
+    '9:test:com.demo.AppTest#first',
+    '13:test:com.demo.AppTest#second',
+    '18:testClass:com.demo.AppTest$Inner',
+    '19:test:com.demo.AppTest$Inner#deep',
+    '22:main:com.demo.AppTest',
+    '28:main:com.demo.Point',
+  ]);
+  // 沒有 package、Java 25 的 void main()
+  assert.deepEqual(C.javaRunTargets('class Hello {\n  void main() {\n  }\n}\n'), [{ line: 2, kind: 'main', className: 'Hello' }]);
+  // 不是 main：參數型別不對
+  assert.deepEqual(C.javaRunTargets('class A { static void main(int x) {} }'), []);
+});

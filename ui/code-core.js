@@ -1536,8 +1536,124 @@
     return p;
   }
 
+  /* ───────────── Java：可以執行的目標 ───────────── */
+
+  /** 把註解、字串、字元換成空白（保留換行與位置），方便找宣告 */
+  function blankJava(text) {
+    const out = text.split('');
+    const n = text.length;
+    const blank = (a, b) => { for (let k = a; k < b; k++) if (out[k] !== '\n') out[k] = ' '; };
+    let i = 0;
+    while (i < n) {
+      const c = text[i];
+      const d = text[i + 1];
+      if (c === '/' && d === '/') { const e = text.indexOf('\n', i); const end = e < 0 ? n : e; blank(i, end); i = end; } else if (c === '/' && d === '*') { const e = text.indexOf('*/', i + 2); const end = e < 0 ? n : e + 2; blank(i, end); i = end; } else if (c === '"' && text.startsWith('"""', i)) { const e = text.indexOf('"""', i + 3); const end = e < 0 ? n : e + 3; blank(i, end); i = end; } else if (c === '"' || c === "'") {
+        let j = i + 1;
+        while (j < n && text[j] !== c && text[j] !== '\n') j += text[j] === '\\' ? 2 : 1;
+        blank(i, Math.min(n, j + 1));
+        i = j + 1;
+      } else i++;
+    }
+    return out.join('');
+  }
+
+  const TEST_ANNOTATIONS = new Set(['Test', 'ParameterizedTest', 'RepeatedTest', 'TestFactory', 'TestTemplate']);
+  const NOT_METHOD = new Set(['if', 'for', 'while', 'switch', 'catch', 'synchronized', 'return', 'new', 'throw', 'super', 'this', 'try', 'else', 'do', 'assert', 'yield']);
+
+  /**
+   * Java 原始碼中可以執行的目標（行號列的 ▶）：
+   *   main 方法（static void main(String[] args)，以及 Java 25 的 void main()）、
+   *   JUnit 測試方法（@Test、@ParameterizedTest…）與含有測試的類別（含 @Nested 內部類別）。
+   * @returns {{ line: number, kind: 'main'|'test'|'testClass', className: string, method?: string }[]} line 從 1 起算
+   */
+  function javaRunTargets(text) {
+    const src = blankJava(String(text));
+    const starts = [0];
+    for (let i = src.indexOf('\n'); i >= 0; i = src.indexOf('\n', i + 1)) starts.push(i + 1);
+    const lineOf = (pos) => { let lo = 0; let hi = starts.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (starts[m] <= pos) lo = m; else hi = m - 1; } return lo + 1; };
+    const pkgM = src.match(/^\s*package\s+([\w.]+)\s*;/m);
+    const pkg = pkgM ? `${pkgM[1]}.` : '';
+    const stack = []; // { name|null, depth, decl }
+    let depth = 0;
+    let pendingClass = null;
+    let pendingTest = false;
+    let declStart = 0; // 目前宣告的開頭（上一個 ; { } 之後）
+    const out = [];
+    const classes = new Map(); // className → { line, tests }
+    const re = /[{};]|@\s*([A-Za-z_$][\w$.]*)|\b(class|interface|enum|record)\s+([A-Za-z_$][\w$]*)|\b([A-Za-z_$][\w$]*)\s*\(/g;
+    let m;
+    const owner = () => { for (let k = stack.length - 1; k >= 0; k--) if (stack[k].name) return stack[k]; return null; };
+    const fullName = () => stack.filter((s) => s.name).map((s) => s.name).join('$');
+    while ((m = re.exec(src))) {
+      const tok = m[0];
+      if (tok === '{') {
+        depth++;
+        if (pendingClass) { stack.push({ name: pendingClass.name, depth, line: pendingClass.line }); pendingClass = null; } else stack.push({ name: null, depth });
+        declStart = re.lastIndex;
+      } else if (tok === '}') {
+        if (stack.length && stack[stack.length - 1].depth === depth) stack.pop();
+        depth = Math.max(0, depth - 1);
+        declStart = re.lastIndex;
+      } else if (tok === ';') {
+        declStart = re.lastIndex;
+        pendingTest = false;
+      } else if (m[1] !== undefined) {
+        const name = m[1].split('.').pop();
+        if (TEST_ANNOTATIONS.has(name)) pendingTest = true;
+        // 跳過註解的參數 @X(...)，裡面的 { } 不是區塊
+        let j = re.lastIndex;
+        while (j < src.length && /\s/.test(src[j])) j++;
+        if (src[j] === '(') {
+          let lvl = 0;
+          for (; j < src.length; j++) { if (src[j] === '(') lvl++; else if (src[j] === ')' && --lvl === 0) break; }
+          re.lastIndex = j + 1;
+        }
+        declStart = re.lastIndex; // 宣告的修飾字從註解之後算
+      } else if (m[2]) {
+        pendingClass = { name: m[3], line: lineOf(m.index) };
+        pendingTest = false;
+        // record 的元件清單 (…) 不是方法
+        if (m[2] === 'record') {
+          let j = re.lastIndex;
+          while (j < src.length && /\s/.test(src[j])) j++;
+          if (src[j] === '<') { let lvl = 0; for (; j < src.length; j++) { if (src[j] === '<') lvl++; else if (src[j] === '>' && --lvl === 0) break; } j++; while (j < src.length && /\s/.test(src[j])) j++; }
+          if (src[j] === '(') { let lvl = 0; for (; j < src.length; j++) { if (src[j] === '(') lvl++; else if (src[j] === ')' && --lvl === 0) break; } re.lastIndex = j + 1; }
+        }
+      } else if (m[4]) {
+        const name = m[4];
+        const cls = owner();
+        const top = stack[stack.length - 1];
+        // 只看直接寫在類別本體裡的方法宣告
+        if (NOT_METHOD.has(name) || !cls || !top || top !== cls) continue;
+        const head = src.slice(declStart, m.index);
+        if (/[=.]/.test(head.replace(/<[^<>]*>/g, ''))) continue; // 欄位初始值、方法呼叫
+        const className = pkg + fullName();
+        if (name === 'main' && /\bvoid\s*$/.test(head)) {
+          // 參數：String[] x、String... x、String x[]，或沒有參數（Java 25）
+          let j = re.lastIndex;
+          let lvl = 1;
+          const from = j;
+          for (; j < src.length && lvl; j++) { if (src[j] === '(') lvl++; else if (src[j] === ')') lvl--; }
+          const params = src.slice(from, j - 1).trim();
+          const okParams = !params || /^(final\s+)?(java\.lang\.)?String\s*(\[\s*\]|\.\.\.)\s*[\w$]+$|^(final\s+)?(java\.lang\.)?String\s+[\w$]+\s*\[\s*\]$/.test(params);
+          if (okParams && (/\bstatic\b/.test(head) || !params || stack.filter((s) => s.name).length === 1)) {
+            out.push({ line: lineOf(m.index), kind: 'main', className });
+          }
+        } else if (pendingTest) {
+          out.push({ line: lineOf(m.index), kind: 'test', className, method: name });
+          const c = classes.get(className) || { line: cls.line, tests: 0 };
+          c.tests++;
+          classes.set(className, c);
+        }
+        pendingTest = false;
+      }
+    }
+    for (const [className, c] of classes) out.push({ line: c.line, kind: 'testClass', className });
+    return out.sort((a, b) => a.line - b.line || (a.kind === 'testClass' ? -1 : 1));
+  }
+
   return {
-    MD_TOOLS, mdFormat,
+    MD_TOOLS, mdFormat, javaRunTargets,
     shareProjectMenu, projectPayload, IMAGE_EXTS, isImageName, isPdfName, PDF_ZOOMS, pdfScale, pdfZoomStep, findInPages,
     LANGS, LANG_NAME, langFor, lineComment, escapeHtml, splitHtmlLines, cursorInfo, lineStart, lineRange,
     indent, newline, toggleComment, toLines, diffLines, sideBySide, unified, fold, diffStats,

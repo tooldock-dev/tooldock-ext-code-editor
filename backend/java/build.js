@@ -292,6 +292,15 @@ async function build({ projectRoot, file, jdk, tests = false, rebuild = false, t
   fs.mkdirSync(lay.work, { recursive: true });
   props.ensureGitignore(lay.root);
   const deps = lay.kind === 'maven' ? await mavenClasspath(lay, jdk, log, { refresh: rebuild }) : plainClasspath(lay);
+  // 換了 JDK 或編譯設定：之前的 .class 可能是新版 JDK 編的（舊版 JVM 讀不了），全部重新編譯
+  const stampFile = path.join(lay.work, 'build.stamp');
+  const stamp = [jdk.home, jdk.version, settings.release || '', settings.source || '', settings.encoding || ''].join('|');
+  let old = null;
+  try { old = fs.readFileSync(stampFile, 'utf8'); } catch { /* 第一次 */ }
+  if (old !== null && old !== stamp && !rebuild) {
+    log(`▶ JDK 或編譯設定改變（JDK ${jdk.version}），全部重新編譯`, 'info');
+    rebuild = true;
+  }
   if (rebuild) {
     for (const d of [lay.out, lay.testOut]) fs.rmSync(d, { recursive: true, force: true });
   }
@@ -314,6 +323,7 @@ async function build({ projectRoot, file, jdk, tests = false, rebuild = false, t
     }
   }
   if (!compiled) log('▶ 沒有改過的檔案，不需要編譯', 'info');
+  fs.writeFileSync(stampFile, stamp);
   const classpath = [...(tests ? [lay.testOut] : []), lay.out, ...deps];
   return { layout: lay, classpath, deps, diagnostics, compiled, sourceRoots: [...lay.sources, ...lay.testSources] };
 }
