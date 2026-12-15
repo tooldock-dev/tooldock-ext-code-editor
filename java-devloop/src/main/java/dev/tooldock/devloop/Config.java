@@ -48,6 +48,7 @@ public final class Config {
     public int controlPort;                // 0 表示不開 HTTP 控制埠
     public boolean forceMaven;
     public String mvnCommand;
+    public Path javaHome;                  // 這個專案用的 JDK（例如 JDK 8）；null 表示和 devloop 相同
     public String readyPattern = "Started \\S+ in [0-9.]+ seconds";
     public boolean help;
     public boolean ui;                     // 開啟網頁介面（未指定 --control-port 時用 7600）
@@ -149,6 +150,7 @@ public final class Config {
                 case "--control-port" -> c.controlPort = Integer.parseInt(value(args, ++i, a));
                 case "--rebuild" -> c.forceMaven = true;
                 case "--mvn" -> c.mvnCommand = value(args, ++i, a);
+                case "--java-home" -> c.javaHome = Path.of(value(args, ++i, a)).toAbsolutePath().normalize();
                 case "--config" -> c.configFile = Path.of(value(args, ++i, a)).toAbsolutePath().normalize();
                 case "--ui" -> c.ui = true;
                 case "--open" -> c.openBrowser = true;
@@ -201,6 +203,7 @@ public final class Config {
                     case "encoding" -> encoding = v;
                     case "testOnChange" -> testOnChange = Boolean.parseBoolean(v);
                     case "mvn" -> mvnCommand = v.isEmpty() ? null : v;
+                    case "javaHome" -> javaHome = v.isEmpty() ? null : base.resolve(v).toAbsolutePath().normalize();
                     case "readyPattern" -> readyPattern = v;
                     default -> throw new IllegalArgumentException("設定檔有不認得的鍵：" + key);
                 }
@@ -233,6 +236,7 @@ public final class Config {
         m.put("encoding", encoding);
         m.put("testOnChange", Boolean.toString(testOnChange));
         m.put("mvn", mvnCommand == null ? "" : mvnCommand);
+        m.put("javaHome", javaHome == null ? "" : javaHome.toString());
         m.put("readyPattern", readyPattern);
         return m;
     }
@@ -355,7 +359,8 @@ public final class Config {
                   --debug-suspend      子程序啟動時等偵錯器連上
                   --javac inproc|fork  編譯器在常駐服務內執行（快）或每次另開程序（省記憶體）
                   --keep-compiler      重啟後保留編譯器快取（下次編譯快，記憶體較多）
-                  --release 17         javac --release
+                  --java-home DIR      這個專案用的 JDK（例如 JDK 8、JDK 21；預設和 devloop 相同）
+                  --release 17         javac --release（預設依 --java-home 的版本）
                   --test-on-change     編譯成功後，在背景以 mvn 執行對應的 JUnit 測試
                   --control-port PORT  開啟 127.0.0.1 HTTP 控制埠（/status /metrics /restart /rebuild /test）
                   --rebuild            忽略快取，強制先跑一次 mvn

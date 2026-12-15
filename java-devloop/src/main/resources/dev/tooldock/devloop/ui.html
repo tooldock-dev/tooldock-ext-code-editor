@@ -76,6 +76,8 @@
     </section>
     <section>
       <h2>應用程式</h2>
+      <label for="javaHome">JDK 資料夾（空白：和 devloop 相同；例如 JDK 8、JDK 21）</label>
+      <input type="text" name="javaHome" id="javaHome" placeholder="/usr/lib/jvm/java-8-openjdk-amd64">
       <label for="mainClass">主類別（空白：讀 Spring Boot 的 Start-Class）</label>
       <input type="text" name="mainClass" id="mainClass">
       <label for="jvmOpts">JVM 參數</label>
@@ -180,7 +182,7 @@ async function refresh() {
     if (s.state !== 'IDLE') {
       dd('專案', s.project); dd('devloop PID（父）', s.daemonPid); dd('應用程式 PID（子）', s.appAlive ? s.appPid : '—');
       dd('執行時間', s.appAlive ? Math.round(s.appUptimeMs / 1000) + ' 秒' : '—'); dd('打包方式', s.layout); dd('主類別', s.mainClass || '—');
-      dd('偵錯埠', s.debugPort > 0 ? s.debugPort : '關閉'); dd('監看檔案', s.watchedFiles); dd('待編譯', s.pendingFiles);
+      dd('JDK', s.jdk ? `${s.jdk}（${s.javaHome}）` : '—'); dd('偵錯埠', s.debugPort > 0 ? s.debugPort : '關閉'); dd('監看檔案', s.watchedFiles); dd('待編譯', s.pendingFiles);
       dd('建置／重啟次數', s.builds + ' ／ ' + s.restarts); dd('JUnit', s.testsRunning ? '執行中…' : (s.lastTest || '—'));
     }
     $('lastError').textContent = s.lastError || s.runnerError || '';

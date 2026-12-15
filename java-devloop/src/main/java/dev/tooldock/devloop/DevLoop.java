@@ -43,6 +43,7 @@ public final class DevLoop {
     private final Path nextJar;
     private final Path prevJar;
     private final Path snapshotFile;
+    private final Jdk jdk;
     private final SourceScanner scanner;
     private final SourceScanner testScanner;
     private final IncrementalCompiler compiler;
@@ -93,8 +94,9 @@ public final class DevLoop {
         this.snapshotFile = workDir.resolve("snapshot.txt");
         this.scanner = new SourceScanner(List.of(javaRoot, resRoot), p -> true);
         this.testScanner = new SourceScanner(List.of(testRoot), p -> p.toString().endsWith(".java"));
-        this.compiler = new IncrementalCompiler(staging, workDir, config.javacFork, config.release, config.encoding);
-        this.supervisor = new AppSupervisor(config, workDir);
+        this.jdk = Jdk.resolve(config.javaHome);
+        this.compiler = new IncrementalCompiler(staging, workDir, config.javacFork, config.release, config.encoding, jdk);
+        this.supervisor = new AppSupervisor(config, workDir, jdk);
         this.tests = new TestRunner(config);
         this.timer = new QuietTimer(config.quietMillis);
     }
@@ -155,6 +157,7 @@ public final class DevLoop {
     void init() throws Exception {
         Files.createDirectories(workDir);
         Files.writeString(workDir.resolve("devloop.pid"), Long.toString(ProcessHandle.current().pid()));
+        Log.info("應用程式使用 %s", jdk);
         supervisor.killStale();
         ProjectState saved = ProjectState.load(workDir);
         String pomHash = ProjectState.pomHash(config.project);
@@ -477,6 +480,8 @@ public final class DevLoop {
         m.put("layout", boot ? "boot" : "thin");
         m.put("mainClass", project == null ? null : project.mainClass);
         m.put("debugPort", config.debugPort);
+        m.put("jdk", jdk.version);
+        m.put("javaHome", jdk.home.toString());
         m.put("nextJarReady", nextReady);
         m.put("restartInMs", nextReady ? timer.remaining(now) : -1);
         m.put("pendingFiles", javaChanged.size() + javaDeleted.size() + resChanged.size() + resDeleted.size());

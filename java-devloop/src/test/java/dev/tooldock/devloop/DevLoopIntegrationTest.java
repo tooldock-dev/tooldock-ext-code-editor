@@ -38,6 +38,27 @@ class DevLoopIntegrationTest {
     }
 
     @Test
+    void JDK8專案_自動更新() throws Exception {
+        Path home = TestProjects.jdk8();
+        org.junit.jupiter.api.Assumptions.assumeTrue(home != null, "沒有 JDK 8，略過");
+        TestProjects.app(dir, "j8a");
+        Config c = config();
+        c.javaHome = home;
+        DevLoop loop = new DevLoop(c, new TestProjects.JavacBootstrap());
+        Thread t = run(loop);
+        try {
+            TestProjects.await("JDK 8 啟動", 30_000, () -> TestProjects.log().contains("app version=j8a"));
+            assertTrue(loop.statusJson().contains("\"jdk\":\"1.8"), loop.statusJson());
+            TestProjects.greeter(dir, "j8b");
+            TestProjects.await("JDK 8 重啟", 30_000, () -> TestProjects.log().contains("app version=j8b"));
+            assertEquals(52, JdkTest.majorVersion(dir.resolve(".devloop/run/classes/app/Greeter.class")));
+        } finally {
+            loop.stop();
+            t.join(30_000);
+        }
+    }
+
+    @Test
     void 完整流程() throws Exception {
         TestProjects.app(dir, "v1");
         TestProjects.JavacBootstrap boot = new TestProjects.JavacBootstrap();

@@ -89,7 +89,9 @@ final class TestRunner implements AutoCloseable {
         }
         Log.info("JUnit：%s", tests == null ? "全部測試" : tests);
         try {
-            Process p = new ProcessBuilder(cmd).directory(project.toFile()).redirectErrorStream(true).start();
+            ProcessBuilder pb = new ProcessBuilder(cmd).directory(project.toFile()).redirectErrorStream(true);
+            if (config.javaHome != null) pb.environment().put("JAVA_HOME", config.javaHome.toString());
+            Process p = pb.start();
             current = p;
             try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), Charset.defaultCharset()))) {
                 String line;

@@ -32,6 +32,26 @@
     <finalName>devloop</finalName>
     <plugins>
       <plugin>
+        <!-- ParentWatchAgent 會載入到應用程式的 JVM（可能是 JDK 8），單獨以 release 8 編譯到同一個輸出資料夾 -->
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.13.0</version>
+        <executions>
+          <execution>
+            <id>agent-java8</id>
+            <phase>compile</phase>
+            <goals><goal>compile</goal></goals>
+            <configuration>
+              <release>8</release>
+              <compileSourceRoots>
+                <compileSourceRoot>${project.basedir}/src/agent/java</compileSourceRoot>
+              </compileSourceRoots>
+              <compilerArgs><arg>-Xlint:-options</arg></compilerArgs>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-surefire-plugin</artifactId>
         <version>3.5.2</version>

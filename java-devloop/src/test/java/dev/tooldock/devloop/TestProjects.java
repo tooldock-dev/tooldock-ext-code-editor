@@ -40,8 +40,13 @@ final class TestProjects {
                         Thread.sleep(600_000);
                     }
                     static String read() throws Exception {
-                        try (var in = Main.class.getResourceAsStream("/app.txt")) {
-                            return in == null ? "none" : new String(in.readAllBytes()).strip();
+                        // 也要能以 --release 8 編譯（JDK 8 測試）
+                        try (java.io.InputStream in = Main.class.getResourceAsStream("/app.txt")) {
+                            if (in == null) return "none";
+                            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                            byte[] b = new byte[256];
+                            for (int n; (n = in.read(b)) > 0;) out.write(b, 0, n);
+                            return out.toString("UTF-8").trim();
                         }
                     }
                 }
@@ -67,10 +72,12 @@ final class TestProjects {
         @Override
         public ProjectState build(Config c, Path workDir) throws Exception {
             builds++;
+            Jdk jdk = Jdk.resolve(c.javaHome);
             Path out = classesDir(c);
             IncrementalCompiler.deleteTree(out);
             Files.createDirectories(out);
             List<String> args = new ArrayList<>(List.of("-d", out.toString(), "-g"));
+            if (jdk.feature < Runtime.version().feature()) args.addAll(List.of("--release", Integer.toString(jdk.feature)));
             try (Stream<Path> s = Files.walk(c.project.resolve("src/main/java"))) {
                 s.filter(p -> p.toString().endsWith(".java")).forEach(p -> args.add(p.toString()));
             }
@@ -94,6 +101,16 @@ final class TestProjects {
             Thread.sleep(25);
         }
         throw new AssertionError("等不到：" + what);
+    }
+
+    /** 測試環境的 JDK 8（沒有時回傳 null，相關測試略過）。 */
+    static Path jdk8() {
+        String env = System.getenv("JDK8_HOME");
+        for (String p : new String[] {env, "/usr/lib/jvm/java-8-openjdk-amd64", "/usr/lib/jvm/java-1.8.0-openjdk",
+                "/Library/Java/JavaVirtualMachines/zulu-8.jdk/Contents/Home", "C:\\Program Files\\Java\\jdk1.8.0"}) {
+            if (p != null && Files.isRegularFile(Path.of(p, "bin", Launch.WINDOWS ? "java.exe" : "java"))) return Path.of(p);
+        }
+        return null;
     }
 
     static String log() { return String.join("\n", Log.since(0).subList(1, Log.since(0).size())); }

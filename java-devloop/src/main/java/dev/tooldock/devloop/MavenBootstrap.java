@@ -32,9 +32,9 @@ final class MavenBootstrap implements Bootstrap {
         Path runtimeCp = workDir.resolve("runtime.cp.mvn");
         Path compileCp = workDir.resolve("compile.cp.mvn");
         run(project, List.of(mvn, "-B", "-q", "-DskipTests", "package", "dependency:build-classpath",
-                "-Dmdep.includeScope=runtime", "-Dmdep.outputFile=" + runtimeCp));
+                "-Dmdep.includeScope=runtime", "-Dmdep.outputFile=" + runtimeCp), c.javaHome);
         run(project, List.of(mvn, "-B", "-q", "dependency:build-classpath",
-                "-Dmdep.includeScope=compile", "-Dmdep.outputFile=" + compileCp));
+                "-Dmdep.includeScope=compile", "-Dmdep.outputFile=" + compileCp), c.javaHome);
 
         ProjectState s = new ProjectState();
         s.pomHash = ProjectState.pomHash(project);
@@ -84,11 +84,14 @@ final class MavenBootstrap implements Bootstrap {
         return best;
     }
 
-    static void run(Path dir, List<String> cmd) throws IOException, InterruptedException {
+    static void run(Path dir, List<String> cmd) throws IOException, InterruptedException { run(dir, cmd, null); }
+
+    static void run(Path dir, List<String> cmd, Path javaHome) throws IOException, InterruptedException {
         Log.info("執行 %s", String.join(" ", cmd));
         List<String> full = new ArrayList<>(cmd);
         if (Launch.WINDOWS && full.get(0).endsWith(".cmd")) full.addAll(0, List.of("cmd", "/c"));
         ProcessBuilder pb = new ProcessBuilder(full).directory(dir.toFile()).redirectErrorStream(true);
+        if (javaHome != null) pb.environment().put("JAVA_HOME", javaHome.toString()); // mvn 用專案指定的 JDK
         Process p = pb.start();
         try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), Charset.defaultCharset()))) {
             String line;

@@ -42,9 +42,17 @@ final class AppSupervisor {
     private volatile long startNanos;
     private volatile long readyMillis = -1;   // 從啟動到 ready 的毫秒；-1 表示尚未 ready
     private volatile Integer exitCode;
+    /** 以 release 8 另外編譯（src/agent/java），這裡不直接引用，避免編譯順序問題。 */
+    static final String AGENT_CLASS = "dev.tooldock.devloop.ParentWatchAgent";
     private Path agentJar;            // 每次 devloop 啟動時重新產生一次（升級後不會用到舊版）
 
-    AppSupervisor(Config config, Path workDir) {
+    private final Jdk jdk;
+    private String envClasspath;      // JDK 8 的 java 不支援 @argfile：classpath 改用 CLASSPATH 環境變數
+
+    AppSupervisor(Config config, Path workDir) { this(config, workDir, Jdk.resolve(config.javaHome)); }
+
+    AppSupervisor(Config config, Path workDir, Jdk jdk) {
+        this.jdk = jdk;
         this.config = config;
         this.workDir = workDir;
         this.ready = Pattern.compile(config.readyPattern);
@@ -91,6 +99,8 @@ final class AppSupervisor {
         List<String> cmd = command(spec);
         ProcessBuilder pb = new ProcessBuilder(cmd).directory(config.project.toFile()).redirectErrorStream(true);
         pb.environment().put("DEVLOOP_PARENT_PID", Long.toString(ProcessHandle.current().pid()));
+        if (envClasspath != null) pb.environment().put("CLASSPATH", envClasspath);
+        else pb.environment().remove("CLASSPATH");
         readyMillis = -1;
         exitCode = null;
         startNanos = System.nanoTime();
@@ -164,7 +174,8 @@ final class AppSupervisor {
 
     List<String> command(LaunchSpec spec) throws IOException {
         List<String> cmd = new ArrayList<>();
-        cmd.add(Launch.jdkTool("java"));
+        cmd.add(jdk.tool("java"));
+        envClasspath = null;
         cmd.addAll(config.appJvmOpts());
         cmd.add("-javaagent:" + agentJar() + "=" + ProcessHandle.current().pid());
         if (config.debugPort > 0) {
@@ -180,8 +191,12 @@ final class AppSupervisor {
             Path args = workDir.resolve("launch.args");
             StringBuilder cp = new StringBuilder(spec.jar().toString());
             for (Path p : spec.runtimeClasspath()) cp.append(java.io.File.pathSeparatorChar).append(p);
-            Files.write(args, List.of("-cp", Launch.quoteArg(cp.toString())), StandardCharsets.UTF_8);
-            cmd.add("@" + args);
+            if (jdk.argFiles()) {
+                Files.write(args, List.of("-cp", Launch.quoteArg(cp.toString())), StandardCharsets.UTF_8);
+                cmd.add("@" + args);
+            } else {
+                envClasspath = cp.toString();
+            }
             cmd.add(spec.mainClass());
         }
         cmd.addAll(config.appArgs);
@@ -192,20 +207,29 @@ final class AppSupervisor {
     synchronized Path agentJar() throws IOException {
         if (agentJar != null) return agentJar;
         Path jar = workDir.resolve("devloop-agent.jar");
-        String entry = ParentWatchAgent.class.getName().replace('.', '/') + ".class";
-        byte[] bytes;
-        try (InputStream in = ParentWatchAgent.class.getClassLoader().getResourceAsStream(entry)) {
-            if (in == null) throw new IOException("找不到 " + entry);
-            bytes = in.readAllBytes();
+        // 主類別與它的匿名內部類別（ParentWatchAgent$1…，Java 8 寫法沒有 lambda）
+        String base = AGENT_CLASS.replace('.', '/');
+        java.util.Map<String, byte[]> entries = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < 32; i++) {
+            String entry = (i == 0 ? base : base + "$" + i) + ".class";
+            try (InputStream in = AppSupervisor.class.getClassLoader().getResourceAsStream(entry)) {
+                if (in == null) {
+                    if (i == 0) throw new IOException("找不到 " + entry);
+                    break;
+                }
+                entries.put(entry, in.readAllBytes());
+            }
         }
         Manifest mf = new Manifest();
         mf.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
-        mf.getMainAttributes().putValue("Premain-Class", ParentWatchAgent.class.getName());
+        mf.getMainAttributes().putValue("Premain-Class", AGENT_CLASS);
         Path tmp = workDir.resolve("devloop-agent.jar.tmp");
         try (OutputStream os = Files.newOutputStream(tmp); JarOutputStream jos = new JarOutputStream(os, mf)) {
-            jos.putNextEntry(new JarEntry(entry));
-            jos.write(bytes);
-            jos.closeEntry();
+            for (java.util.Map.Entry<String, byte[]> e : entries.entrySet()) {
+                jos.putNextEntry(new JarEntry(e.getKey()));
+                jos.write(e.getValue());
+                jos.closeEntry();
+            }
         }
         try {
             Files.move(tmp, jar, StandardCopyOption.REPLACE_EXISTING);

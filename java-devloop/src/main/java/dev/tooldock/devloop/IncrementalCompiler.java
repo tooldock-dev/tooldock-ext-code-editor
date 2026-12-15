@@ -43,19 +43,28 @@ final class IncrementalCompiler implements Closeable {
     private final Path tmpOut;
     private final boolean fork;
     private final String release;
+    private final Jdk target;           // 應用程式的 JDK：fork 時用它的 javac；inproc 時以 --release 對齊版本
     private final Charset encoding;
     private List<Path> classpath = List.of();
     private StandardJavaFileManager fileManager;
     private JavaCompiler javac;
 
     IncrementalCompiler(Path staging, Path workDir, boolean fork, String release, String encoding) {
+        this(staging, workDir, fork, release, encoding, Jdk.current());
+    }
+
+    IncrementalCompiler(Path staging, Path workDir, boolean fork, String release, String encoding, Jdk target) {
         this.staging = staging;
         this.tmpOut = workDir.resolve("compile-out");
-        this.release = release;
+        this.target = target;
+        // 應用程式用較舊的 JDK（例如 8）時，inproc 的 javac 以 --release 8 編譯：class 版本與可用的 API 都和 JDK 8 相同
+        this.release = release != null ? release
+                : !fork && target.feature > 0 && target.feature < Runtime.version().feature() ? Integer.toString(target.feature) : null;
         this.encoding = Charset.forName(encoding);
         this.javac = ToolProvider.getSystemJavaCompiler();
         if (!fork && javac == null) Log.warn("目前的 Java 沒有內建編譯器（不是 JDK），改為每次執行 javac 程序");
         this.fork = fork || javac == null;
+        if (this.fork && !target.hasJavac()) throw new IllegalArgumentException(target + " 沒有 javac（是 JRE，不是 JDK）");
     }
 
     void setClasspath(List<Path> cp) {
@@ -122,9 +131,15 @@ final class IncrementalCompiler implements Closeable {
         o.add("-implicit:none");
         o.add("-nowarn");
         o.add("-Xlint:none");
-        if (Runtime.version().feature() >= 21) o.add("-proc:full"); // JDK 23 起預設不再自動執行 classpath 上的 annotation processor（如 Lombok）
-        if (release != null) {
+        int javacFeature = fork ? target.feature : Runtime.version().feature();
+        if (javacFeature >= 21) o.add("-proc:full"); // JDK 23 起預設不再自動執行 classpath 上的 annotation processor（如 Lombok）
+        if (release != null && javacFeature >= 9) {
             o.add("--release");
+            o.add(release);
+        } else if (release != null) {
+            o.add("-source");
+            o.add(release);
+            o.add("-target");
             o.add(release);
         }
         return o;
@@ -164,7 +179,7 @@ final class IncrementalCompiler implements Closeable {
         for (String o : options) lines.add(Launch.quoteArg(o));
         for (Path s : sources) lines.add(Launch.quoteArg(s.toString()));
         Files.write(argFile, lines, StandardCharsets.UTF_8);
-        ProcessBuilder pb = new ProcessBuilder(Launch.jdkTool("javac"), "-J-Xmx512m", "-J-XX:+UseSerialGC", "-J-XX:TieredStopAtLevel=1", "@" + argFile);
+        ProcessBuilder pb = new ProcessBuilder(target.tool("javac"), "-J-Xmx512m", "-J-XX:+UseSerialGC", "-J-XX:TieredStopAtLevel=1", "@" + argFile);
         pb.redirectErrorStream(true);
         Process p = pb.start();
         String out = new String(p.getInputStream().readAllBytes(), Charset.defaultCharset());
