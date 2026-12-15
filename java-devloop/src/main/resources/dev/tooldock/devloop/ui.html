@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>devloop</title>
+<style>
+  :root { --bg:#fff; --fg:#1d1d1f; --mute:#6e6e73; --line:#e5e5ea; --card:#f7f7f9; --accent:#0a66c2; --ok:#1a7f37; --warn:#9a6700; --bad:#cf222e; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#1c1c1e; --fg:#f2f2f7; --mute:#a1a1a6; --line:#38383a; --card:#242426; --accent:#4c9aff; --ok:#3fb950; --warn:#d29922; --bad:#f85149; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.5 -apple-system, "Segoe UI", "Microsoft JhengHei", "PingFang TC", sans-serif; background:var(--bg); color:var(--fg); }
+  header { display:flex; align-items:center; gap:12px; padding:12px 20px; border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--bg); z-index:1; }
+  header h1 { font-size:16px; margin:0; }
+  .badge { padding:2px 10px; border-radius:999px; font-size:12px; font-weight:600; background:var(--card); border:1px solid var(--line); }
+  .badge.ok { color:var(--ok); } .badge.warn { color:var(--warn); } .badge.bad { color:var(--bad); }
+  main { display:grid; grid-template-columns: minmax(340px, 440px) 1fr; gap:16px; padding:16px 20px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin-bottom:16px; }
+  h2 { font-size:13px; margin:0 0 10px; color:var(--mute); font-weight:600; }
+  label { display:block; font-size:12px; color:var(--mute); margin:8px 0 3px; }
+  input[type=text], input[type=number], select { width:100%; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); font:inherit; }
+  .row { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .check { display:flex; gap:6px; align-items:center; font-size:13px; color:var(--fg); margin:8px 0 0; }
+  .hint { font-size:12px; color:var(--mute); margin-top:4px; word-break:break-all; }
+  button { padding:6px 12px; border-radius:6px; border:1px solid var(--line); background:var(--bg); color:var(--fg); font:inherit; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:disabled { opacity:.5; cursor:default; }
+  .bar { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+  dl { display:grid; grid-template-columns:auto 1fr; gap:4px 14px; margin:0; font-size:13px; }
+  dt { color:var(--mute); } dd { margin:0; font-variant-numeric:tabular-nums; word-break:break-all; }
+  table { width:100%; border-collapse:collapse; font-size:12px; font-variant-numeric:tabular-nums; }
+  th, td { text-align:right; padding:4px 6px; border-bottom:1px solid var(--line); }
+  th:first-child, td:first-child { text-align:left; }
+  pre { margin:0; height:360px; overflow:auto; font:12px/1.45 ui-monospace, Menlo, Consolas, monospace; white-space:pre-wrap; word-break:break-all; }
+  .err { color:var(--bad); white-space:pre-wrap; font:12px ui-monospace, Menlo, Consolas, monospace; }
+  #msg { font-size:12px; margin-left:auto; color:var(--mute); }
+  details summary { cursor:pointer; color:var(--mute); font-size:12px; margin-top:10px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>devloop</h1>
+  <span id="state" class="badge">…</span>
+  <span id="countdown" class="hint"></span>
+  <span id="msg"></span>
+</header>
+<main>
+  <div>
+    <section>
+      <h2>專案</h2>
+      <label for="project">專案路徑（含 pom.xml 的資料夾）</label>
+      <input type="text" id="project" list="recent" placeholder="/path/to/spring-boot-app" autocomplete="off">
+      <datalist id="recent"></datalist>
+      <div class="bar"><button id="load">讀取設定</button></div>
+      <div class="hint" id="cfgPath"></div>
+    </section>
+    <form id="cfg">
+    <section>
+      <h2>自動更新</h2>
+      <div class="row">
+        <div><label for="quiet">沒有異動多久後重啟</label><input type="text" name="quiet" id="quiet"></div>
+        <div><label for="settle">異動後多久開始編譯</label><input type="text" name="settle" id="settle"></div>
+      </div>
+      <div class="row">
+        <div><label for="poll">掃描間隔</label><input type="text" name="poll" id="poll"></div>
+        <div><label for="layout">打包方式</label>
+          <select name="layout" id="layout"><option value="auto">自動（thin）</option><option value="thin">thin：專案類別 jar＋classpath</option><option value="boot">boot：Spring Boot 可執行 jar</option></select></div>
+      </div>
+      <div class="row">
+        <div><label for="javac">編譯器</label>
+          <select name="javac" id="javac"><option value="inproc">常駐服務內（快）</option><option value="fork">每次另開 javac（省記憶體）</option></select></div>
+        <div><label for="release">javac --release</label><input type="text" name="release" id="release" placeholder="例：17"></div>
+      </div>
+      <label class="check"><input type="checkbox" name="keepCompiler" id="keepCompiler"> 重啟後保留編譯器快取（下次編譯快、記憶體較多）</label>
+      <label class="check"><input type="checkbox" name="testOnChange" id="testOnChange"> 編譯成功後執行對應的 JUnit 測試</label>
+    </section>
+    <section>
+      <h2>應用程式</h2>
+      <label for="mainClass">主類別（空白：讀 Spring Boot 的 Start-Class）</label>
+      <input type="text" name="mainClass" id="mainClass">
+      <label for="jvmOpts">JVM 參數</label>
+      <input type="text" name="jvmOpts" id="jvmOpts" placeholder="-Xmx512m -Dspring.profiles.active=dev">
+      <label class="check"><input type="checkbox" name="defaultJvmOpts" id="defaultJvmOpts"> 加上省記憶體／快速啟動的預設參數</label>
+      <div class="hint" id="defaultJvm"></div>
+      <label for="appArgs">應用程式參數</label>
+      <input type="text" name="appArgs" id="appArgs" placeholder="--server.port=8080">
+      <div class="row">
+        <div><label for="debugPort">偵錯埠（0 關閉）</label><input type="number" name="debugPort" id="debugPort" min="0" max="65535"></div>
+        <div><label for="debugHost">偵錯埠位址</label><input type="text" name="debugHost" id="debugHost"></div>
+      </div>
+      <label class="check"><input type="checkbox" name="debugSuspend" id="debugSuspend"> 啟動時等偵錯器連上</label>
+      <details>
+        <summary>進階</summary>
+        <div class="row">
+          <div><label for="stopTimeout">停止逾時</label><input type="text" name="stopTimeout" id="stopTimeout"></div>
+          <div><label for="startupGrace">啟動失敗回復期限</label><input type="text" name="startupGrace" id="startupGrace"></div>
+        </div>
+        <div class="row">
+          <div><label for="encoding">原始碼編碼</label><input type="text" name="encoding" id="encoding"></div>
+          <div><label for="mvn">Maven 指令</label><input type="text" name="mvn" id="mvn" placeholder="mvnw 或 mvn"></div>
+        </div>
+        <label for="readyPattern">啟動完成的日誌（規則運算式）</label>
+        <input type="text" name="readyPattern" id="readyPattern">
+      </details>
+      <div class="bar">
+        <button type="button" id="save">儲存</button>
+        <button type="button" id="apply" class="primary">儲存並套用</button>
+      </div>
+    </section>
+    </form>
+  </div>
+  <div>
+    <section>
+      <h2>狀態</h2>
+      <dl id="status"></dl>
+      <div id="lastError" class="err"></div>
+      <div class="bar">
+        <button data-c="r">立即重啟</button>
+        <button data-c="c">全部重新 javac</button>
+        <button data-c="b">mvn 重新建置</button>
+        <button data-c="t">執行全部 JUnit</button>
+        <button data-c="start">啟動</button>
+        <button data-c="stop">停止</button>
+      </div>
+    </section>
+    <section>
+      <h2>性能與記憶體（最近 256 次）</h2>
+      <table id="metrics"><thead><tr><th>指標</th><th>次數</th><th>最近</th><th>平均</th><th>P50</th><th>P95</th><th>最大</th></tr></thead><tbody></tbody></table>
+    </section>
+    <section>
+      <h2>日誌</h2>
+      <pre id="log"></pre>
+    </section>
+  </div>
+</main>
+<script>
+const TOKEN = '__TOKEN__';
+const $ = (id) => document.getElementById(id);
+const STATE_TEXT = { IDLE:'未啟動', STARTING:'啟動中', BOOTSTRAP:'mvn 建置中', RUNNING:'執行中', BUILDING:'編譯中', WAITING:'新 jar 已完成，等待重啟', RESTARTING:'重啟中', COMPILE_ERROR:'編譯錯誤', APP_DOWN:'應用程式已停止', STOPPED:'已停止', ERROR:'錯誤' };
+const STATE_CLASS = { RUNNING:'ok', WAITING:'warn', BUILDING:'warn', BOOTSTRAP:'warn', RESTARTING:'warn', COMPILE_ERROR:'bad', APP_DOWN:'bad', ERROR:'bad' };
+const METRIC_TEXT = { scan_us:'掃描（微秒）', compile_ms:'javac（毫秒）', package_ms:'打包 jar（毫秒）', jar_kb:'jar 大小（KB）', build_ms:'編譯＋打包（毫秒）', stop_ms:'停止舊程序（毫秒）', start_ms:'啟動到完成（毫秒）', downtime_ms:'停機時間（毫秒）', save_to_ready_ms:'最後存檔到可用（毫秒）', daemon_rss_kb:'devloop RSS（KB）', daemon_heap_kb:'devloop heap（KB）', app_rss_kb:'應用程式 RSS（KB）' };
+const BOOLS = ['keepCompiler','testOnChange','defaultJvmOpts','debugSuspend'];
+
+function flash(t, bad) { const m = $('msg'); m.textContent = t; m.style.color = bad ? 'var(--bad)' : ''; clearTimeout(flash.t); flash.t = setTimeout(() => { m.textContent = ''; }, 6000); }
+async function post(url, data) {
+  const r = await fetch(url, { method:'POST', headers:{ 'X-Devloop-Token':TOKEN, 'Content-Type':'application/x-www-form-urlencoded' }, body:new URLSearchParams(data) });
+  const t = await r.text();
+  if (!r.ok) throw new Error(t);
+  return t ? JSON.parse(t) : {};
+}
+function dd(label, value) { const dt = document.createElement('dt'); dt.textContent = label; const d = document.createElement('dd'); d.textContent = value; $('status').append(dt, d); }
+
+async function loadConfig(project) {
+  const r = await fetch('/api/config' + (project ? '?project=' + encodeURIComponent(project) : ''));
+  const c = await r.json();
+  $('project').value = c.project;
+  $('cfgPath').textContent = (c.configExists ? '設定檔：' : '尚未建立設定檔，儲存後寫入：') + c.configFile + (c.isMaven ? '' : '（這個資料夾沒有 pom.xml）');
+  $('defaultJvm').textContent = '預設參數：' + c.defaultJvmOptsList.join(' ');
+  for (const [k, v] of Object.entries(c.values)) {
+    const el = $(k); if (!el) continue;
+    if (BOOLS.includes(k)) el.checked = v === 'true'; else el.value = v;
+  }
+}
+async function save(action) {
+  const data = { project: $('project').value.trim(), action };
+  for (const el of $('cfg').elements) { if (!el.name) continue; data[el.name] = el.type === 'checkbox' ? String(el.checked) : el.value; }
+  try { const r = await post('/api/config', data); flash((r.applied ? '已儲存並套用：' : '已儲存：') + r.saved); } catch (e) { flash(e.message, true); }
+}
+$('load').onclick = () => loadConfig($('project').value.trim()).catch((e) => flash(e.message, true));
+$('save').onclick = () => save('save');
+$('apply').onclick = () => save('apply');
+document.querySelectorAll('[data-c]').forEach((b) => b.onclick = async () => { try { await post('/api/command', { c: b.dataset.c }); flash('已送出：' + b.textContent); } catch (e) { flash(e.message, true); } });
+
+async function refresh() {
+  try {
+    const s = await (await fetch('/api/status')).json();
+    const st = $('state'); st.textContent = STATE_TEXT[s.state] || s.state; st.className = 'badge ' + (STATE_CLASS[s.state] || '');
+    $('countdown').textContent = s.restartInMs >= 0 && s.nextJarReady ? `${Math.ceil(s.restartInMs / 1000)} 秒後重啟（期間有異動會重新計時）` : '';
+    $('status').textContent = '';
+    if (s.state !== 'IDLE') {
+      dd('專案', s.project); dd('devloop PID（父）', s.daemonPid); dd('應用程式 PID（子）', s.appAlive ? s.appPid : '—');
+      dd('執行時間', s.appAlive ? Math.round(s.appUptimeMs / 1000) + ' 秒' : '—'); dd('打包方式', s.layout); dd('主類別', s.mainClass || '—');
+      dd('偵錯埠', s.debugPort > 0 ? s.debugPort : '關閉'); dd('監看檔案', s.watchedFiles); dd('待編譯', s.pendingFiles);
+      dd('建置／重啟次數', s.builds + ' ／ ' + s.restarts); dd('JUnit', s.testsRunning ? '執行中…' : (s.lastTest || '—'));
+    }
+    $('lastError').textContent = s.lastError || s.runnerError || '';
+    const dl = $('recent'); dl.textContent = ''; for (const p of s.recent || []) { const o = document.createElement('option'); o.value = p; dl.append(o); }
+    const m = await (await fetch('/api/metrics')).json();
+    const tb = $('metrics').tBodies[0]; tb.textContent = '';
+    for (const [k, v] of Object.entries(m)) {
+      if (!v.count) continue;
+      const tr = tb.insertRow();
+      for (const x of [METRIC_TEXT[k] || k, v.count, v.last, v.avg, v.p50, v.p95, v.max]) tr.insertCell().textContent = x;
+    }
+  } catch (e) { $('state').textContent = '連不上 devloop'; $('state').className = 'badge bad'; }
+}
+let logSeq = 0;
+async function pollLog() {
+  try {
+    const r = await (await fetch('/api/log?after=' + logSeq)).json();
+    if (r.lines.length) {
+      const pre = $('log'); const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 4;
+      pre.textContent = (pre.textContent + r.lines.join('\n') + '\n').split('\n').slice(-500).join('\n');
+      if (atEnd) pre.scrollTop = pre.scrollHeight;
+    }
+    logSeq = r.seq;
+  } catch (e) { /* 下次再試 */ }
+}
+loadConfig('').catch(() => {});
+refresh(); pollLog();
+setInterval(refresh, 1000); setInterval(pollLog, 1000);
+</script>
+</body>
+</html>

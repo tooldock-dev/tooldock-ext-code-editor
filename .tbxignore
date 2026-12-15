@@ -25,3 +25,5 @@ node_modules/pdfjs-dist/*.md
 # pdfjs-dist 的選用相依：只有在 Node 裡繪製 PDF 才用到，畫面不需要
 node_modules/@napi-rs/
 scripts/
+# Java 自動更新工具（獨立的 Maven 專案，不屬於這個擴充）
+java-devloop/

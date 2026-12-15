@@ -1,0 +1,17 @@
+#!/usr/bin/env sh
+# devloop 啟動腳本（macOS／Linux）。常駐服務的 JVM 參數依性能評估調校，見 docs/design/2026-12-15-java-devloop.md。
+#   G1＋上限 256 MB＋空閒比例：javac 用完的 heap 在 GC 後還給系統（Serial 不會歸還，RSS 停在約 180 MB）
+#   TieredStopAtLevel=1：常駐服務沒有熱點運算，只用 C1，code cache 與編譯執行緒都較小
+# 可用 DEVLOOP_JAVA_OPTS 覆寫，JAVA_HOME 指定 JDK（需要 JDK 17 以上，JRE 沒有 javac）。
+DIR=$(cd "$(dirname "$0")" && pwd)
+JAR="$DIR/devloop.jar"
+[ -f "$JAR" ] || JAR="$DIR/../target/devloop.jar"
+if [ ! -f "$JAR" ]; then
+  echo "找不到 devloop.jar，請先在 java-devloop 執行 mvn package" >&2
+  exit 1
+fi
+JAVA=java
+[ -n "$JAVA_HOME" ] && JAVA="$JAVA_HOME/bin/java"
+: "${DEVLOOP_JAVA_OPTS:=-Xms8m -Xmx256m -XX:+UseG1GC -XX:MaxHeapFreeRatio=20 -XX:MinHeapFreeRatio=10 -XX:TieredStopAtLevel=1}"
+# shellcheck disable=SC2086
+exec "$JAVA" $DEVLOOP_JAVA_OPTS -jar "$JAR" "$@"

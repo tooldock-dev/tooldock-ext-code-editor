@@ -244,6 +244,10 @@ vendor/
 test/
 ```
 
+## Java 自動更新工具（java-devloop）
+
+`java-devloop/` 是獨立的 Java 工具，不屬於這個擴充，也不會打包進 `.tbx`。它是給 Spring Boot 專案用的本機常駐服務：第一次用 mvn 建置，之後的異動用 javac 增量編譯並打包成新 jar；最後一次異動後 30 秒沒有新異動，才交換 jar、重啟子程序。另外提供父子程序管理、偵錯埠、JUnit、設定檔與網頁介面。使用方式見 [java-devloop/README.md](java-devloop/README.md)，設計與性能評估見 [docs/design/2026-12-15-java-devloop.md](docs/design/2026-12-15-java-devloop.md)。
+
 ## 授權
 
 使用的 highlight.js 採 BSD-3-Clause 授權，授權條款隨套件附在 `node_modules/highlight.js/LICENSE`。
