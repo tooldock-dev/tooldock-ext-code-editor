@@ -8,12 +8,13 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 const props = require('../backend/java/props');
 const jdks = require('../backend/java/jdks');
-const { build, layout, sourceRootOf, mavenCommand, reactorOf } = require('../backend/java/build');
+const { build, layout, sourceRootOf, reactorOf } = require('../backend/java/build');
+const maven = require('../backend/java/maven');
 const { JavaRunner, parseJUnitXml } = require('../backend/java/run');
 
 const tmp = (p) => fs.mkdtempSync(path.join(os.tmpdir(), p));
 const write = (f, t) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, t); };
-const HOMES = { 21: '/usr/lib/jvm/java-21-openjdk-amd64', 8: '/usr/lib/jvm/java-8-openjdk-amd64' };
+const HOMES = { 21: process.env.JDK21_HOME || '/usr/lib/jvm/java-21-openjdk-amd64', 8: process.env.JDK8_HOME || '/usr/lib/jvm/java-8-openjdk-amd64' };
 const have = (v) => fs.existsSync(path.join(HOMES[v], 'bin', 'javac'));
 const hasMvn = (() => { try { execFileSync('mvn', ['-v'], { stdio: 'ignore' }); return true; } catch { return false; } })();
 
@@ -42,10 +43,10 @@ test('Maven：PATH 沒有 mvn 時找 MAVEN_HOME 等位置；mvnw 優先', () => 
   write(path.join(mvnHome, 'bin', bin), '');
   const proj = path.join(root, 'proj');
   write(path.join(proj, 'pom.xml'), '<project/>');
-  assert.strictEqual(mavenCommand(proj, { PATH: '', MAVEN_HOME: mvnHome }).cmd, path.join(mvnHome, 'bin', bin));
+  assert.strictEqual(maven.mavenCommand(proj, { PATH: '', MAVEN_HOME: mvnHome }).cmd, path.join(mvnHome, 'bin', bin));
   const w = path.join(proj, process.platform === 'win32' ? 'mvnw.cmd' : 'mvnw');
   write(w, '');
-  assert.strictEqual(mavenCommand(proj, { PATH: '', MAVEN_HOME: mvnHome }).cmd, w);
+  assert.strictEqual(maven.mavenCommand(proj, { PATH: '', MAVEN_HOME: mvnHome }).cmd, w);
 });
 
 test('Maven：多模組專案找最上層的 pom（中間資料夾可以沒有 pom）', () => {
@@ -296,32 +297,138 @@ test('Maven 專案：mvn 取得相依套件一次（快取），javac 編譯到 
   write(path.join(root, 'src', 'main', 'resources', 'app.txt'), 'hi');
   write(path.join(root, 'src', 'test', 'java', 'm', 'BoxTest.java'), 'package m;\nimport org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.*;\nclass BoxTest {\n  @Test void twice() { assertEquals(4, new Box(2).twice()); }\n}\n');
   const jdk = await jdks.inspect(HOMES[21]);
+  const lay = layout(root, path.join(root, 'src', 'test', 'java', 'm', 'BoxTest.java'));
+  assert.strictEqual(maven.status(lay).ready, false);
+  await assert.rejects(build({ projectRoot: root, file: path.join(root, 'src', 'test', 'java', 'm', 'BoxTest.java'), jdk, tests: true }), /同步相依套件/);
+  const deps = await maven.sync(lay, jdk);
+  assert.deepStrictEqual(maven.status(lay), { ready: true, deps });
   const lines = [];
-  const b = await build({ projectRoot: root, file: path.join(root, 'src', 'test', 'java', 'm', 'BoxTest.java'), jdk, tests: true, log: (l) => lines.push(l) });
+  const b = await build({ projectRoot: root, file: path.join(root, 'src', 'test', 'java', 'm', 'BoxTest.java'), jdk, tests: true, deps, log: (l) => lines.push(l) });
   assert.strictEqual(b.layout.kind, 'maven');
   assert.ok(b.deps.some((d) => /junit-jupiter-api/.test(d)));
   assert.ok(fs.existsSync(path.join(root, 'target', 'classes', 'm', 'Box.class')));
   assert.ok(fs.existsSync(path.join(root, 'target', 'classes', 'app.txt')));
   assert.ok(fs.existsSync(path.join(root, 'target', 'test-classes', 'm', 'BoxTest.class')));
   assert.ok(fs.existsSync(path.join(root, '.devloop', 'run', 'test.cp')));
-  // 第二次：不跑 mvn、不編譯
+  // 第二次：不編譯
   const lines2 = [];
-  const b2 = await build({ projectRoot: root, file: path.join(root, 'src', 'test', 'java', 'm', 'BoxTest.java'), jdk, tests: true, log: (l) => lines2.push(l) });
+  const b2 = await build({ projectRoot: root, file: path.join(root, 'src', 'test', 'java', 'm', 'BoxTest.java'), jdk, tests: true, deps, log: (l) => lines2.push(l) });
   assert.strictEqual(b2.compiled, 0);
   assert.ok(!lines2.some((l) => /Maven/.test(l)), lines2.join('\n'));
   // 改了 Box：Box 與用到它的 BoxTest 都重新編譯
   await new Promise((r) => setTimeout(r, 20));
   write(path.join(root, 'src', 'main', 'java', 'm', 'Box.java'), 'package m;\npublic record Box(int v) { public int twice() { return v + v; } }\n');
-  const b3 = await build({ projectRoot: root, file: path.join(root, 'src', 'test', 'java', 'm', 'BoxTest.java'), jdk, tests: true });
+  const b3 = await build({ projectRoot: root, file: path.join(root, 'src', 'test', 'java', 'm', 'BoxTest.java'), jdk, tests: true, deps });
   assert.strictEqual(b3.compiled, 2);
 
+  // 執行：classpath 已同步，不會另外啟動 Maven 同步工作
   const runner = new JavaRunner({ resolveJdk: async () => jdk });
+  const kinds = [];
+  runner.on('run', (e) => kinds.push(e.kind));
   let id = 0;
   const c = collect(runner, () => id);
   id = (await runner.start({ root, file: path.join(root, 'src', 'test', 'java', 'm', 'BoxTest.java'), kind: 'test', className: 'm.BoxTest' })).runId;
   const end = await c.done;
   assert.strictEqual(end.exitCode, 0, c.text());
   assert.deepStrictEqual(c.results.map((t) => [t.name, t.status]), [['twice()', 'passed']]);
+  assert.ok(!kinds.includes('maven'));
+});
+
+/** 這台電腦上的任何一個 JDK（有 javac） */
+async function anyJdk() {
+  for (const v of [21, 8]) if (have(v)) return jdks.inspect(HOMES[v]);
+  return (await jdks.discover([])).find((j) => j.javac && !j.missing) || null;
+}
+
+/** 假的 mvnw：照 -Dmdep.outputFile 寫出空的 classpath；FAKE_MVN_SLEEP 秒後才完成，FAKE_MVN_FAIL 時失敗 */
+function fakeMavenProject() {
+  const root = tmp('fakemvn-');
+  write(path.join(root, 'pom.xml'), '<project><modelVersion>4.0.0</modelVersion><groupId>d</groupId><artifactId>d</artifactId><version>1</version></project>\n');
+  write(path.join(root, 'mvnw'), `#!/bin/sh
+echo "fake mvn $*"
+echo x >> "$(dirname "$0")/mvn-calls"
+sleep "\${FAKE_MVN_SLEEP:-0}"
+[ -n "$FAKE_MVN_FAIL" ] && { echo "boom" >&2; exit 1; }
+for a in "$@"; do case "$a" in -Dmdep.outputFile=*) printf '' > "\${a#-Dmdep.outputFile=}";; esac; done
+`);
+  fs.chmodSync(path.join(root, 'mvnw'), 0o755);
+  write(path.join(root, 'src', 'main', 'java', 'd', 'App.java'), 'package d;\npublic class App { public static void main(String[] a) { System.out.println("app ok"); } }\n');
+  return root;
+}
+
+test('Maven 同步是獨立的工作：執行時才等它、同時執行只跑一次 mvn、停止執行不會停掉同步', { skip: process.platform === 'win32', timeout: 120000 }, async (t) => {
+  const jdk = await anyJdk();
+  if (!jdk) { t.skip('沒有 JDK'); return; }
+  const root = fakeMavenProject();
+  const file = path.join(root, 'src', 'main', 'java', 'd', 'App.java');
+  const calls = () => { try { return fs.readFileSync(path.join(root, 'mvn-calls'), 'utf8').split('\n').filter(Boolean).length; } catch { return 0; } };
+  process.env.FAKE_MVN_SLEEP = '1';
+  try {
+    const runner = new JavaRunner({ resolveJdk: async () => jdk });
+    const runs = new Map();
+    const out = new Map();
+    runner.on('run', (e) => runs.set(e.runId, e));
+    runner.on('output', (e) => out.set(e.runId, (out.get(e.runId) || '') + e.text));
+    const ended = (id) => new Promise((resolve) => {
+      const f = (e) => { if (e.runId === id && ['exited', 'failed'].includes(e.state)) { runner.off('run', f); resolve(e); } };
+      runner.on('run', f);
+    });
+    // 兩個執行同時開始，第三個馬上停止
+    const a = await runner.start({ root, file, kind: 'main', className: 'd.App' });
+    const b = await runner.start({ root, file, kind: 'main', className: 'd.App' });
+    const c = await runner.start({ root, file, kind: 'main', className: 'd.App' });
+    const [ea, eb] = [ended(a.runId), ended(b.runId)];
+    for (let i = 0; i < 100 && runs.get(c.runId).state !== 'waiting'; i++) await new Promise((r) => setTimeout(r, 20));
+    await runner.stop(c.runId);
+    assert.strictEqual(runs.get(c.runId).state, 'exited');
+    const [ra, rb] = [await ea, await eb];
+    assert.strictEqual(ra.exitCode, 0, out.get(a.runId));
+    assert.strictEqual(rb.exitCode, 0, out.get(b.runId));
+    assert.match(out.get(a.runId), /app ok/);
+    assert.doesNotMatch(out.get(a.runId), /fake mvn/, 'mvn 的輸出不混在執行的主控台');
+    const jobs = [...runs.values()].filter((r) => r.kind === 'maven');
+    assert.strictEqual(jobs.length, 1);
+    assert.strictEqual(jobs[0].exitCode, 0);
+    assert.match(out.get(jobs[0].runId), /fake mvn .*dependency:build-classpath/);
+    assert.strictEqual(calls(), 1);
+    // 再執行：classpath 已同步，不跑 mvn
+    const d = await runner.start({ root, file, kind: 'main', className: 'd.App' });
+    assert.strictEqual((await ended(d.runId)).exitCode, 0);
+    assert.strictEqual(calls(), 1);
+    // pom.xml 改了：再同步一次
+    fs.appendFileSync(path.join(root, 'pom.xml'), '<!-- x -->\n');
+    const e = await runner.start({ root, file, kind: 'main', className: 'd.App' });
+    assert.strictEqual((await ended(e.runId)).exitCode, 0);
+    assert.strictEqual(calls(), 2);
+    // 手動同步；停止同步時，等它的執行失敗並說明
+    process.env.FAKE_MVN_SLEEP = '30';
+    const job = await runner.syncMaven({ root });
+    assert.strictEqual(job.kind, 'maven');
+    assert.strictEqual((await runner.syncMaven({ root })).runId, job.runId, '同一個模組只有一個同步工作');
+    fs.appendFileSync(path.join(root, 'pom.xml'), '<!-- y -->\n');
+    const f = await runner.start({ root, file, kind: 'main', className: 'd.App' });
+    const ef = ended(f.runId);
+    for (let i = 0; i < 100 && runs.get(f.runId).state !== 'waiting'; i++) await new Promise((r) => setTimeout(r, 20));
+    // 等 mvnw 真的在跑（sleep 子程序握著輸出管線）再停止
+    for (let i = 0; i < 200 && !/fake mvn/.test(out.get(job.runId) || ''); i++) await new Promise((r) => setTimeout(r, 20));
+    const t0 = Date.now();
+    await runner.stop(job.runId);
+    const rf = await ef;
+    assert.ok(Date.now() - t0 < 5000, `停止同步要連 mvn 的子程序一起結束（花了 ${Date.now() - t0} ms）`);
+    assert.strictEqual(rf.state, 'failed');
+    assert.match(rf.error, /同步已停止/);
+    // 同步失敗
+    process.env.FAKE_MVN_SLEEP = '0';
+    process.env.FAKE_MVN_FAIL = '1';
+    const g = await runner.start({ root, file, kind: 'main', className: 'd.App' });
+    const rg = await ended(g.runId);
+    assert.strictEqual(rg.state, 'failed');
+    assert.match(rg.error, /同步失敗/);
+    runner.dispose();
+  } finally {
+    delete process.env.FAKE_MVN_SLEEP;
+    delete process.env.FAKE_MVN_FAIL;
+  }
 });
 
 test('換 JDK（21 → 8）時全部重新編譯，舊版 JVM 才讀得了', { skip: !have(21) || !have(8), timeout: 120000 }, async () => {

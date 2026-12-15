@@ -327,6 +327,12 @@ exports.activate = (context) => {
     if (p0 < 1 || p0 > 65535) throw new Error('連接埠不正確');
     return runner.attach({ root, host: h0, port: p0, reattach: reattach !== false, sourceRoots: javaSourceRoots(root) });
   });
+  h('javaMavenSync', ({ id, file }) => {
+    const root = project(id).root;
+    const f = file ? path.resolve(String(file)) : '';
+    if (f && !javaPom.inside(root, f)) throw new Error('檔案不在專案裡');
+    return runner.syncMaven({ root, file: f });
+  });
   h('javaStop', (runId) => runner.stop(runId));
   h('javaInput', ({ runId, text }) => runner.input(runId, String(text)));
   h('javaRuns', () => runner.list());
