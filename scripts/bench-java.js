@@ -48,6 +48,8 @@ function makeProject(dir) {
   </dependencies>
 </project>
 `);
+  // 隨機 port：本機 8080 被其他程式佔用時也能啟動
+  write(path.join(dir, 'src/main/resources/application.properties'), 'server.port=0\n');
   const pkg = path.join(dir, 'src/main/java/bench');
   write(path.join(pkg, 'DemoApplication.java'), `package bench;
 
