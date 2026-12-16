@@ -613,6 +613,7 @@
     $('#jeNow').textContent = env.error ? env.error : cur ? `目前使用 JDK ${cur.version}（${{ project: '專案設定', setting: '擴充設定「java 執行檔」', JAVA_HOME: 'JAVA_HOME', auto: '自動選擇' }[cur.source] || ''}）：${cur.home}` : '找不到 JDK：請安裝 JDK 或按「加入 JDK…」';
     $('#jeNow').classList.toggle('err', !!env.error || !cur);
     for (const k of ['vmOptions', 'programArgs', 'testVmOptions', 'env', 'workDir']) $(`#je-${k}`).value = c[k] || '';
+    $('#jeFastStart').checked = !/^(false|0|no|off)$/i.test(String(c.fastStart || '').trim());
     $('#jeWhere').textContent = `設定存在專案的 ${env.configDir}（JDK 寫在 devloop.properties，和 devloop 共用；其他寫在 editor.properties）。${env.kind === 'maven' ? 'Maven 專案：第一次執行會用 mvn 取得相依套件，之後只用 javac 編譯改過的檔案。' : '一般專案：lib/、libs/ 裡的 jar 會加入 classpath。'}`;
     $('#jeHost').value = store.get('attachHost', '127.0.0.1');
     $('#jePort').value = store.get('attachPort', 5005);
@@ -625,6 +626,7 @@
   async function saveEnv() {
     const config = { javaHome: $('#jeJdk').value };
     for (const k of ['vmOptions', 'programArgs', 'testVmOptions', 'env', 'workDir']) config[k] = $(`#je-${k}`).value;
+    config.fastStart = $('#jeFastStart').checked ? '' : 'false';
     await td.invoke('javaSetConfig', { id: st.pid, config });
     closeEnv();
     const env = await loadEnv();
@@ -660,6 +662,11 @@
     const t = activeTab();
     const show = !!st.pid && (isJava(t) || J.runs.size > 0);
     b.hidden = !show;
+    // 第一次看到 Java 檔：背景啟動常駐 javac 並暖機（每個專案一次），按下執行時就不用等它啟動
+    if (st.pid && isJava(t) && J.warmed !== st.pid) {
+      J.warmed = st.pid;
+      td.invoke('javaPrewarm', { id: st.pid }).catch(() => {});
+    }
     if (show) {
       const j = J.env && J.env.jdk;
       b.textContent = j ? `☕ JDK ${j.feature || j.version}` : '☕ Java';

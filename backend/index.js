@@ -17,7 +17,9 @@ const P = require('./project');
 const preview = require('./preview');
 const jdks = require('./java/jdks');
 const javaProps = require('./java/props');
-const { JavaRunner } = require('./java/run');
+const { JavaRunner, JUNIT_JAR } = require('./java/run');
+const javaBuild = require('./java/build');
+const javacd = require('./java/javacd');
 
 let ctx = null;
 let pendingCommand = null; // 畫面還沒開時收到的指令：字串，或從其他工具開啟專案時的物件 { command, ... }
@@ -195,12 +197,46 @@ function startRunner() {
   runner.on('diagnostics', now('javaDiagnostics'));
 }
 
+/**
+ * 存檔時在背景預先編譯 .java，按下執行時就不用等編譯（VS Code 的 Java 擴充也是存檔時建置）。
+ * 只在這個模組已經用編輯器執行過（有 build.stamp）、Maven 相依套件的快取還有效（pom.xml 沒改）時才做，
+ * 不會在背景執行 mvn。失敗時不顯示：按下執行時會再編譯一次並列出錯誤。
+ */
+const precompile = { timers: new Map() };
+
+function precompileSoon(root, file) {
+  if (!file.endsWith('.java')) return;
+  let lay;
+  try { lay = javaBuild.layout(root, file); } catch { return; }
+  if (!fs.existsSync(path.join(lay.work, 'build.stamp'))) return;
+  if (lay.kind === 'maven') {
+    try {
+      const sha = crypto.createHash('sha256').update(fs.readFileSync(lay.pom)).digest('hex');
+      if (fs.readFileSync(path.join(lay.work, 'test.cp.sha'), 'utf8').trim() !== sha) return;
+    } catch { return; }
+  }
+  clearTimeout(precompile.timers.get(lay.root));
+  const t = setTimeout(async () => {
+    precompile.timers.delete(lay.root);
+    try {
+      const jdk = await projectJdk(root);
+      if (!jdk || !jdk.javac) return;
+      const tests = lay.testSources.some((d) => file.startsWith(d + path.sep));
+      const r = await javaBuild.build({ projectRoot: root, file, jdk, tests, testLibs: [JUNIT_JAR] });
+      if (r.compiled) ctx.ui.emit('javaPrecompiled', { file, compiled: r.compiled });
+    } catch { /* 按下執行時再顯示錯誤 */ }
+  }, 400);
+  if (t.unref) t.unref();
+  precompile.timers.set(lay.root, t);
+}
+
 /* ───────────── 啟用 ───────────── */
 
 exports.activate = (context) => {
   ctx = context;
   const h = (name, fn) => ctx.ui.handle(name, fn);
   symbols.configure({ dataDir: ctx.paths && ctx.paths.data, watch: true });
+  if (ctx.paths && ctx.paths.data) javacd.configure({ dir: path.join(ctx.paths.data, 'javacd') });
 
   h('info', () => {
     const last = ctx.storage.get('lastProject', null);
@@ -244,7 +280,12 @@ exports.activate = (context) => {
     const doc = files.readText(file);
     return doc;
   });
-  h('write', (doc) => files.writeText(doc));
+  h('write', (doc) => {
+    const r = files.writeText(doc);
+    const p = doc && doc.file ? projects().find((x) => files.inside(x.root, doc.file)) : null;
+    if (p) precompileSoon(p.root, doc.file);
+    return r;
+  });
   h('stat', (file) => {
     try { return { mtime: fs.statSync(file).mtimeMs }; } catch { return null; }
   });
@@ -314,6 +355,12 @@ exports.activate = (context) => {
     ctx.storage.set('jdks', ctx.storage.get('jdks', []).filter((x) => x !== home));
     return listJdks(true);
   });
+  // 開啟 Java 檔案時先啟動常駐 javac 並暖機（背景進行，不等待）
+  h('javaPrewarm', async ({ id }) => {
+    const jdk = await projectJdk(project(id).root).catch(() => null);
+    if (jdk) javacd.prewarm(jdk).catch(() => {});
+    return !!jdk;
+  });
   h('javaRun', ({ id, file, kind, className, method, debug, rebuild }) => {
     if (!/^[\w$.]+$/.test(String(className || ''))) throw new Error('類別名稱不正確');
     if (method && !/^[\w$]+$/.test(String(method))) throw new Error('方法名稱不正確');
@@ -354,8 +401,13 @@ exports.activate = (context) => {
 
   // 跨檔案搜尋與取代
   // stream：畫面給的這次搜尋代號，有的話邊搜尋邊以 searchProgress 事件送出結果
-  h('search', ({ id, useIgnore, stream, ...opts }) => search.search(project(id).root, opts, searchScope(useIgnore !== false),
-    stream ? (p) => ctx.ui.emit('searchProgress', { stream, ...p }) : null));
+  h('search', async ({ id, useIgnore, stream, ...opts }) => {
+    const root = project(id).root;
+    // 字詞索引（和跳到定義共用，範圍固定套用搜尋排除；索引外的檔案照常讀取）
+    const index = setting('searchIndex', true) !== false && !opts.regex ? await symbols.wordFilter(root, searchScope(true)) : null;
+    return search.search(root, opts, searchScope(useIgnore !== false),
+      stream ? (p) => ctx.ui.emit('searchProgress', { stream, ...p }) : null, index);
+  });
   h('cancelSearch', () => { search.cancel(); return true; });
   h('replaceInFiles', ({ id, label, items }) => {
     const op = edits.begin(label || '取代');
@@ -368,6 +420,9 @@ exports.activate = (context) => {
 
   // 跳到定義（符號索引）
   h('definitions', ({ id, ...o }) => symbols.definitions(project(id).root, searchScope(true), o));
+  // 符號搜尋（整個專案、類別成員）與找呼叫者
+  h('workspaceSymbols', ({ id, ...o }) => symbols.workspaceSymbols(project(id).root, searchScope(true), o));
+  h('callers', ({ id, ...o }) => symbols.callers(project(id).root, searchScope(true), o));
 
   // .class 反編譯：回傳和 read 相同形狀的文件（唯讀）
   h('decompile', async (file) => {
@@ -443,6 +498,9 @@ exports.deactivate = () => {
   pendingCommand = null;
   if (runner) runner.dispose();
   runner = null;
+  for (const t of precompile.timers.values()) clearTimeout(t);
+  precompile.timers.clear();
+  javacd.stopAll();
   search.cancel();
   symbols.close();
 };

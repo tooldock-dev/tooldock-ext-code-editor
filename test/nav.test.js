@@ -23,7 +23,7 @@ test('符號索引：建立、只更新改過的檔案、刪除的檔案移出�
   write(dir, 'README.md', 'function run() {}\n');
   let r = await symbols.definitions(dir, 'node_modules', { name: 'run' });
   assert.deepEqual(r.items.map((x) => `${x.rel}:${x.line}:${x.kind}:${x.family}`).sort(), ['src/a.js:1:函式:js', 'src/b.py:1:函式:py']);
-  assert.equal(r.stats.parsed, 3);
+  assert.equal(r.stats.parsed, 4, '程式檔解析定義，README.md 也建立字詞袋（搜尋用）');
   assert.equal(r.items.find((x) => x.rel === 'src/a.js').file, path.join(dir, 'src', 'a.js'));
   // 沒有改過的檔案不重新解析
   r = await symbols.definitions(dir, 'node_modules', { name: 'Shop' });

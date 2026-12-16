@@ -1652,8 +1652,300 @@
     return out.sort((a, b) => a.line - b.line || (a.kind === 'testClass' ? -1 : 1));
   }
 
+  /* ───────────── 程式碼導覽：字詞索引、大綱、呼叫者 ───────────── */
+
+  /**
+   * 字詞（索引用）：連續的 [A-Za-z0-9_]，與搜尋「整個字相符」的 \w 相同。
+   * 非 ASCII 字元一律當作分隔字元，所以小寫轉換不會改變長度，不分大小寫的比對也和 RegExp 的 i 一致。
+   */
+  const WORD_RUN = /[A-Za-z0-9_]+/g;
+  const MAX_WORDS = 60000;
+
+  /**
+   * 檔案內容 → 字詞袋：'\n' + 不重複的小寫字詞（以 \n 分隔）+ '\n'。
+   * 用 blob.includes('\nfoo\n') 判斷檔案有沒有 foo 這個字（字首、字尾、子字串分別少掉一邊或兩邊的 \n）。
+   * 字詞太多（產生出來的檔案）時回傳 null，表示「不知道」，搜尋時一律讀檔。
+   */
+  function wordBlob(text) {
+    const set = new Set();
+    WORD_RUN.lastIndex = 0;
+    let m;
+    while ((m = WORD_RUN.exec(text))) {
+      set.add(m[0].toLowerCase());
+      if (set.size > MAX_WORDS) return null;
+    }
+    return set.size ? `\n${[...set].join('\n')}\n` : '\n';
+  }
+
+  /**
+   * 搜尋條件 → 字詞袋必須包含的字串（全部都要有）；不能用索引篩選時回傳 null（規則運算式、沒有英數字）。
+   * 正確性：查詢字串中的每一段英數字，在檔案裡一定落在同一個字詞內；
+   *   左右兩邊在查詢裡是分隔字元（或整個字相符）時，檔案裡那一邊也一定是字詞的邊界。
+   */
+  function wordNeedles({ query, regex = false, word = false } = {}) {
+    if (regex || !query) return null;
+    const q = String(query);
+    const out = [];
+    WORD_RUN.lastIndex = 0;
+    let m;
+    while ((m = WORD_RUN.exec(q))) {
+      const s = m.index;
+      const e = s + m[0].length;
+      out.push(`${s > 0 || word ? '\n' : ''}${m[0].toLowerCase()}${e < q.length || word ? '\n' : ''}`);
+    }
+    if (!out.length) return null;
+    // 越長越能排除檔案，先比對
+    return out.sort((a, b) => b.length - a.length);
+  }
+
+  /** 字詞袋是否可能含有符合的內容（blob 為 null／undefined 表示不知道，一律回傳 true） */
+  const blobMayMatch = (blob, needles) => blob == null || !needles || needles.every((n) => blob.includes(n));
+
+  const BRACE_FAMILIES = new Set(['js', 'jvm', 'cs', 'c', 'go', 'rs', 'php', 'swift', 'dart']);
+  const HASH_COMMENT = new Set(['py', 'rb', 'sh', 'perl', 'ps']);
+  const FUNC_KINDS = new Set(['函式', '方法', '建構子']);
+  const TYPE_KINDS = new Set(['類別', '型別']);
+
+  /**
+   * 把註解與字串換成空白（保留換行與位置），之後的分析不會被註解、字串裡的文字騙到。
+   * 支援 // 與 /* *\/（大括號語言）、#（Python、Ruby、shell…）、-- （SQL、Lua）、各種引號與 Python 的三引號、JS 的 `樣板字串`。
+   */
+  function blankCode(text, lang) {
+    const fam = FAMILY[lang];
+    const src = String(text);
+    const n = src.length;
+    const parts = [];
+    let from = 0;
+    const blank = (a, b) => {
+      parts.push(src.slice(from, a));
+      parts.push(src.slice(a, b).replace(/[^\n]/g, ' '));
+      from = b;
+    };
+    const slash = BRACE_FAMILIES.has(fam);
+    const hash = HASH_COMMENT.has(fam) || (fam === 'php');
+    const dash = fam === 'sql' || fam === 'lua';
+    let i = 0;
+    while (i < n) {
+      const c = src[i];
+      const d = src[i + 1];
+      if (slash && c === '/' && d === '/') { const e = src.indexOf('\n', i); const end = e < 0 ? n : e; blank(i, end); i = end; continue; }
+      if ((slash || fam === 'sql') && c === '/' && d === '*') { const e = src.indexOf('*/', i + 2); const end = e < 0 ? n : e + 2; blank(i, end); i = end; continue; }
+      if (hash && c === '#' && !(fam === 'sh' && i > 0 && /[\w$]/.test(src[i - 1]))) { const e = src.indexOf('\n', i); const end = e < 0 ? n : e; blank(i, end); i = end; continue; }
+      if (dash && c === '-' && d === '-') { const e = src.indexOf('\n', i); const end = e < 0 ? n : e; blank(i, end); i = end; continue; }
+      if (c === '"' || c === "'" || (c === '`' && (fam === 'js' || fam === 'go'))) {
+        const triple = (fam === 'py' || fam === 'jvm' || fam === 'swift' || fam === 'dart') && src.startsWith(c + c + c, i);
+        if (triple) { const e = src.indexOf(c + c + c, i + 3); const end = e < 0 ? n : e + 3; blank(i, end); i = end; continue; }
+        // Rust 的生命週期 'a、泛型 <'a> 不是字元
+        if (c === "'" && fam === 'rs' && !(src[i + 2] === "'" || (d === '\\'))) { i++; continue; }
+        const multi = c === '`';
+        let j = i + 1;
+        while (j < n && src[j] !== c && (multi || src[j] !== '\n')) j += src[j] === '\\' ? 2 : 1;
+        const end = Math.min(n, j + 1);
+        blank(i, end);
+        i = end;
+        continue;
+      }
+      i++;
+    }
+    parts.push(src.slice(from));
+    return parts.join('');
+  }
+
+  /** 從 at 開始找名稱之後的本體範圍 [start, end)：大括號語言找 { … }（遇到 ; 表示沒有本體） */
+  function braceBody(b, at) {
+    const n = b.length;
+    const lim = Math.min(n, at + 4000);
+    let paren = 0;
+    for (let i = at; i < lim; i++) {
+      const c = b[i];
+      if (c === '(' || c === '[') paren++;
+      else if (c === ')' || c === ']') paren = Math.max(0, paren - 1);
+      else if (paren === 0 && c === ';') return [at, i + 1];
+      else if (paren === 0 && c === '{') {
+        let depth = 0;
+        for (let j = i; j < n; j++) {
+          if (b[j] === '{') depth++;
+          else if (b[j] === '}' && --depth === 0) return [at, j + 1];
+        }
+        return [at, n];
+      }
+    }
+    const e = b.indexOf('\n', at);
+    return [at, e < 0 ? n : e];
+  }
+
+  /** Python 等以縮排表示區塊：從定義那一行之後，到下一個縮排不比它深的非空白行 */
+  function indentBody(b, starts, line0) {
+    const n = b.length;
+    const lineText = (k) => b.slice(starts[k], k + 1 < starts.length ? starts[k + 1] - 1 : n);
+    const ind = (s) => s.match(/^[ \t]*/)[0].replace(/\t/g, '    ').length;
+    const base = ind(lineText(line0));
+    let k = line0 + 1;
+    // 定義跨多行（參數換行）：先跳到結尾的冒號那一行
+    while (k < starts.length && !/:\s*$/.test(lineText(k - 1)) && k - line0 < 20) k++;
+    let last = k - 1;
+    for (; k < starts.length; k++) {
+      const t = lineText(k);
+      if (!t.trim()) continue;
+      if (ind(t) <= base) break;
+      last = k;
+    }
+    return [starts[line0], last + 1 < starts.length ? starts[last + 1] - 1 : n];
+  }
+
+  /**
+   * 檔案大綱：symbolsIn 的結果再加上
+   *   owner（所在的類別／型別名稱，最內層）、start／end（定義的範圍，找呼叫者時用來判斷呼叫點在哪個函式裡）。
+   * @returns {{ name, kind, line, col, text, owner, start, end }[]}
+   */
+  function outline(text, lang) {
+    const syms = symbolsIn(text, lang);
+    if (!syms.length) return [];
+    const fam = FAMILY[lang];
+    const src = String(text);
+    const b = blankCode(src, lang);
+    const starts = lineStarts(src);
+    const out = syms.map((s) => {
+      const pos = starts[s.line - 1] + s.col - 1;
+      let range;
+      if (BRACE_FAMILIES.has(fam) && (FUNC_KINDS.has(s.kind) || TYPE_KINDS.has(s.kind))) range = braceBody(b, pos + s.name.length);
+      else if ((fam === 'py' || fam === 'rb' || fam === 'lua') && (FUNC_KINDS.has(s.kind) || TYPE_KINDS.has(s.kind))) range = indentBody(b, starts, s.line - 1);
+      else { const e = b.indexOf('\n', pos); range = [pos, e < 0 ? b.length : e]; }
+      return { ...s, owner: '', start: pos, end: range[1] };
+    });
+    // 沒有大括號／縮排資訊的語言（Ruby、Lua 用 end 結尾）：函式到下一個函式或類別之前
+    if (!BRACE_FAMILIES.has(fam) && fam !== 'py') {
+      const heads = out.filter((s) => FUNC_KINDS.has(s.kind) || TYPE_KINDS.has(s.kind));
+      for (let k = 0; k < heads.length; k++) {
+        if (FUNC_KINDS.has(heads[k].kind)) heads[k].end = Math.max(heads[k].end, k + 1 < heads.length ? heads[k + 1].start - 1 : src.length);
+      }
+    }
+    const types = out.filter((s) => TYPE_KINDS.has(s.kind));
+    for (const s of out) {
+      let best = null;
+      for (const t of types) {
+        if (t === s || t.start > s.start || t.end < s.end) continue;
+        if (!best || t.start >= best.start) best = t;
+      }
+      if (best) s.owner = best.name;
+    }
+    return out;
+  }
+
+  /** 位置所在的最內層函式（大綱中的函式、方法、建構子），找不到時回傳最內層的類別或 null */
+  function enclosingAt(items, pos) {
+    let fn = null;
+    let ty = null;
+    for (const s of items) {
+      if (s.start > pos || s.end < pos) continue;
+      if (FUNC_KINDS.has(s.kind)) { if (!fn || s.start >= fn.start) fn = s; } else if (TYPE_KINDS.has(s.kind)) { if (!ty || s.start >= ty.start) ty = s; }
+    }
+    return fn || ty;
+  }
+
+  /**
+   * 呼叫 name 的地方：name(…)、name<T>(…)、new Name(…)、Java／Kotlin 的 ::name 方法參照。
+   * 跳過註解、字串與定義本身。每一處附上所在的函式（caller）。
+   * @returns {{ line, col, start, text, caller: { name, kind, line, col, owner } | null }[]}
+   */
+  function callSitesIn(text, lang, name, { ci = false, items = null } = {}) {
+    if (!name || !/^[A-Za-z_$][\w$-]*$/.test(name)) return [];
+    const src = String(text);
+    const b = blankCode(src, lang);
+    const fam = FAMILY[lang];
+    const esc = name.replace(/[$]/g, '\\$');
+    const ref = fam === 'jvm' || fam === 'cs' ? `|::\\s*(${esc})(?![\\w$])` : '';
+    const re = new RegExp(`(?<![\\w$])(${esc})\\s*(?:<[^<>()\\n;]*(?:<[^<>()\\n;]*>[^<>()\\n;]*)*>\\s*)?(?:\\?\\.)?\\(${ref}`, ci ? 'gi' : 'g');
+    const list = items || outline(src, lang);
+    const defs = new Set(list.map((s) => s.start));
+    const starts = lineStarts(src);
+    const out = [];
+    let m;
+    while ((m = re.exec(b))) {
+      const pos = m.index + (m[1] !== undefined ? 0 : m[0].indexOf(m[2]));
+      if (defs.has(pos)) continue;
+      // def foo(、function foo(、fun foo(、func foo( 是定義（symbolsIn 沒抓到的寫法）
+      const before = b.slice(Math.max(0, pos - 12), pos);
+      if (/\b(?:def|function|fun|func|fn|sub)\s+$/.test(before)) continue;
+      const ln = lineOf(starts, pos);
+      const le = src.indexOf('\n', starts[ln]);
+      const line = src.slice(starts[ln], le < 0 ? src.length : le).trim();
+      const c = enclosingAt(list, pos);
+      out.push({
+        line: ln + 1, col: pos - starts[ln] + 1, start: pos,
+        text: line.length > 160 ? `${line.slice(0, 160)}…` : line,
+        caller: c ? { name: c.name, kind: c.kind, line: c.line, col: c.col, owner: c.owner } : null,
+      });
+      if (out.length >= 2000) break;
+    }
+    return out;
+  }
+
+  /** 呼叫點依所在函式分組：[{ caller, calls: [{ line, col, text }] }]，在檔案最上層的呼叫 caller 為 null */
+  function groupCalls(sites) {
+    const map = new Map();
+    for (const s of sites) {
+      const key = s.caller ? `${s.caller.line}:${s.caller.col}` : '-';
+      let g = map.get(key);
+      if (!g) { g = { caller: s.caller, calls: [] }; map.set(key, g); }
+      g.calls.push({ line: s.line, col: s.col, text: s.text });
+    }
+    return [...map.values()];
+  }
+
+  /**
+   * 符號名稱的模糊比對分數（越大越好；不符合回傳 -1）：
+   *   完全相同 1000、字首 800、駝峰字首（gU → getUser）600、子字串 400、依序出現的字母 100 以下。
+   * 大小寫完全相符再加分。
+   */
+  function fuzzyScore(name, query) {
+    if (!query) return 1;
+    const n = String(name);
+    const q = String(query);
+    const nl = n.toLowerCase();
+    const ql = q.toLowerCase();
+    const bonus = n.includes(q) ? 50 : 0;
+    if (nl === ql) return 1000 + bonus;
+    if (nl.startsWith(ql)) return 800 + bonus - Math.min(100, n.length - q.length);
+    // 駝峰／底線的字首
+    const caps = n.replace(/^[_$]+/, '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_$]+/g, ' ').split(' ').filter(Boolean).map((w) => w[0].toLowerCase()).join('');
+    if (caps.startsWith(ql)) return 600 + bonus - Math.min(100, caps.length - ql.length);
+    const at = nl.indexOf(ql);
+    if (at >= 0) return 400 + bonus - Math.min(100, at);
+    let j = 0;
+    let gaps = 0;
+    for (let i = 0; i < nl.length && j < ql.length; i++) {
+      if (nl[i] === ql[j]) j++; else if (j > 0) gaps++;
+    }
+    return j === ql.length ? Math.max(1, 100 - gaps) : -1;
+  }
+
+  /**
+   * 符號搜尋的查詢：'Cls.meth'、'Cls#meth'、'Cls::meth' → { owner: 'Cls', name: 'meth' }；
+   * 'Cls.' → 列出 Cls 的所有成員；其他 → { owner: null, name }
+   */
+  function parseSymbolQuery(q) {
+    const s = String(q || '').trim();
+    const m = s.match(/^([\w$]+)\s*(?:\.|#|::)\s*([\w$]*)$/);
+    if (m) return { owner: m[1], name: m[2] };
+    return { owner: null, name: s };
+  }
+
+  /** 符號是否符合查詢，回傳分數（-1 不符合）；s = { name, owner } */
+  function symbolScore(s, pq) {
+    if (pq.owner) {
+      if (!s.owner) return -1;
+      const o = fuzzyScore(s.owner, pq.owner);
+      if (o < 600) return -1; // 類別名稱要相同、字首或駝峰字首
+      const nm = pq.name ? fuzzyScore(s.name, pq.name) : 500;
+      return nm < 0 ? -1 : nm + o / 10;
+    }
+    return fuzzyScore(s.name, pq.name);
+  }
+
   return {
     MD_TOOLS, mdFormat, javaRunTargets,
+    wordBlob, wordNeedles, blobMayMatch, blankCode, outline, enclosingAt, callSitesIn, groupCalls, fuzzyScore, parseSymbolQuery, symbolScore,
     shareProjectMenu, projectPayload, IMAGE_EXTS, isImageName, isPdfName, PDF_ZOOMS, pdfScale, pdfZoomStep, findInPages,
     LANGS, LANG_NAME, langFor, lineComment, escapeHtml, splitHtmlLines, cursorInfo, lineStart, lineRange,
     indent, newline, toggleComment, toLines, diffLines, sideBySide, unified, fold, diffStats,

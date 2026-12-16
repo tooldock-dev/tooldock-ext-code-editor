@@ -9,6 +9,8 @@
  * 一般專案：原始碼資料夾由 package 宣告推算（或 src/main/java、src、專案根目錄），
  *   lib/、libs/ 裡的 jar 當作相依套件，輸出到 .devloop/run/classes。
  * 用專案指定的 JDK 的 javac 編譯，mvn 也用同一個 JDK（JAVA_HOME）。
+ * javac 優先交給常駐的編譯服務（javacd.js，省掉每次 JVM 與 javac 的啟動），不能用時才另開 javac 程序。
+ * 同一個模組的編譯依序進行（存檔時的背景編譯與按下執行時的編譯不會同時寫入輸出資料夾）。
  */
 const fs = require('fs');
 const path = require('path');
@@ -16,6 +18,7 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { exe, feature } = require('./jdks');
 const props = require('./props');
+const javacd = require('./javacd');
 
 const WIN = process.platform === 'win32';
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'target', 'build', 'out', '.devloop', '.idea', '.gradle', 'bin']);
@@ -261,8 +264,18 @@ async function javac(jdk, { sources, out, classpath, sourcepath, settings, work,
   fs.writeFileSync(argfile, args.map(argLine).join('\n'));
   log(`▶ javac ${sources.length} 個檔案（${name === 'test' ? '測試' : '主程式'}，JDK ${jdk.version}）`, 'info');
   const t0 = Date.now();
-  const lines = [];
-  const r = await exec(exe(jdk.home, 'javac'), [`@${argfile}`], { cwd: work, onLine: (l) => { lines.push(l); log(l, 'err'); } });
+  let lines = [];
+  let r;
+  let how = '常駐 javac';
+  try {
+    r = await javacd.compile(jdk, argfile, (l) => log(l, 'err'));
+    ({ lines } = r);
+  } catch (e) {
+    if (!e.daemon) throw e;
+    how = 'javac';
+    lines = [];
+    r = await exec(exe(jdk.home, 'javac'), [`@${argfile}`], { cwd: work, onLine: (l) => { lines.push(l); log(l, 'err'); } });
+  }
   const diagnostics = parseDiagnostics(lines.join('\n'));
   if (r.code !== 0) {
     const n = diagnostics.filter((d) => d.severity === 'error').length;
@@ -270,7 +283,7 @@ async function javac(jdk, { sources, out, classpath, sourcepath, settings, work,
     e.diagnostics = diagnostics;
     throw e;
   }
-  log(`  完成，${Date.now() - t0} ms`, 'info');
+  log(`  完成，${Date.now() - t0} ms（${how}）`, 'info');
   return diagnostics;
 }
 
@@ -285,9 +298,18 @@ async function javac(jdk, { sources, out, classpath, sourcepath, settings, work,
  * @param {string[]} [o.testLibs] 編譯測試時額外的 jar（JUnit，放在專案的相依套件之後）
  * @param {(line: string, stream: string) => void} o.log
  */
-async function build({ projectRoot, file, jdk, tests = false, rebuild = false, testLibs = [], log = () => {} }) {
-  if (!jdk.javac) throw new Error(`${jdk.home} 沒有 javac（這是 JRE），請在 Java 環境選擇 JDK`);
-  const lay = layout(projectRoot, file);
+const locks = new Map(); // 模組根目錄 → 進行中的編譯
+
+async function build(o) {
+  if (!o.jdk.javac) throw new Error(`${o.jdk.home} 沒有 javac（這是 JRE），請在 Java 環境選擇 JDK`);
+  const lay = layout(o.projectRoot, o.file);
+  const prev = locks.get(lay.root) || Promise.resolve();
+  const job = prev.catch(() => {}).then(() => buildNow(o, lay));
+  locks.set(lay.root, job);
+  try { return await job; } finally { if (locks.get(lay.root) === job) locks.delete(lay.root); }
+}
+
+async function buildNow({ jdk, tests = false, rebuild = false, testLibs = [], log = () => {} }, lay) {
   const settings = lay.pom ? pomSettings(lay.pom) : {};
   fs.mkdirSync(lay.work, { recursive: true });
   props.ensureGitignore(lay.root);

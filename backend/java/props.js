@@ -2,7 +2,7 @@
 /**
  * 專案的 Java 設定，都放在專案的 .devloop 資料夾：
  *   .devloop/devloop.properties  javaHome（和 devloop 自動更新工具共用，同一個專案用同一個 JDK）
- *   .devloop/editor.properties   編輯器執行／偵錯用的 vmOptions、programArgs、testVmOptions、env
+ *   .devloop/editor.properties   編輯器執行／偵錯用的 vmOptions、programArgs、testVmOptions、env、workDir、fastStart（啟動加速，false 關閉）
  *   .devloop/run/                編譯輸出、classpath 快取（不進版本控制）
  * 寫入時保留檔案裡原有的其他設定與註解。
  */
@@ -12,7 +12,7 @@ const path = require('path');
 const DIR = '.devloop';
 const DEVLOOP = 'devloop.properties';
 const EDITOR = 'editor.properties';
-const EDITOR_KEYS = ['vmOptions', 'programArgs', 'testVmOptions', 'env', 'workDir'];
+const EDITOR_KEYS = ['vmOptions', 'programArgs', 'testVmOptions', 'env', 'workDir', 'fastStart'];
 
 /** Java properties 格式：處理跳脫、\uXXXX、續行 */
 function parse(text) {

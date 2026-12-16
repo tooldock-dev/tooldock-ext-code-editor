@@ -3,6 +3,7 @@
  * 跨檔案搜尋與取代。
  * 搜尋：走過專案檔案（套用檔案樹的排除清單與包含／排除樣式），跳過二進位與過大的檔案，
  * 以和編輯器相同的方式解碼（換行統一成 LF），所以位置可以直接對應到編輯器的內容。
+ * 索引：傳入 opts.index（symbols.wordFilter 的結果）時，字詞袋確定不含查詢字詞的檔案不讀（規則運算式不適用）。
  * 取代：重新讀檔，確認每一處的原文還和搜尋時一樣才寫入，並保留換行字元與 BOM。
  */
 const fs = require('fs');
@@ -19,19 +20,7 @@ const tuning = { progressMs: 150 }; // 逐步回報的間隔（測試可調整�
 
 const HEAD = 8000; // 判斷二進位檔讀取的前段大小（與 files.isBinary 相同）
 
-/** 一看副檔名就知道是二進位的檔案，不必開檔（全部小寫比對） */
-const BINARY_EXT = new Set([
-  'png', 'jpg', 'jpeg', 'gif', 'bmp', 'ico', 'icns', 'webp', 'tif', 'tiff', 'psd', 'heic',
-  'pdf', 'zip', 'gz', 'tgz', 'bz2', 'xz', '7z', 'rar', 'jar', 'war', 'ear', 'aar', 'apk', 'ipa', 'dmg', 'iso',
-  'class', 'o', 'obj', 'a', 'lib', 'so', 'dylib', 'dll', 'exe', 'pcm', 'swiftmodule', 'pyc', 'pyo', 'wasm',
-  'mp3', 'mp4', 'm4a', 'mov', 'avi', 'mkv', 'wav', 'flac', 'ogg', 'webm',
-  'ttf', 'otf', 'woff', 'woff2', 'eot', 'sqlite', 'sqlite3', 'jks', 'keystore', 'p12',
-]);
-
-const binaryExt = (rel) => {
-  const dot = rel.lastIndexOf('.');
-  return dot > rel.lastIndexOf('/') + 1 && BINARY_EXT.has(rel.slice(dot + 1).toLowerCase());
-};
+const { binaryExt } = files;
 
 let current = 0;
 
@@ -97,7 +86,7 @@ const searchFileAsync = async (abs, re, opts, limit) => matchIn(await readCandid
  * { files, total, searched }；最後的回傳值只含還沒回報過的 files，並設 streamed: true（畫面要自己累加）。
  * 回傳的 files 依檔案清單順序排列；逐步回報時則依讀完的先後。
  */
-async function search(root, opts, scopeArg, onProgress = null) {
+async function search(root, opts, scopeArg, onProgress = null, index = null) {
   const scope = scopeOf(scopeArg);
   const excludeSetting = scope.exclude;
   const token = ++current;
@@ -119,6 +108,8 @@ async function search(root, opts, scopeArg, onProgress = null) {
   let links = null;
   if (Array.isArray(opts.only)) list = opts.only.filter((r) => typeof r === 'string');
   else ({ files: list, truncated: tooMany, ignored, links } = files.listFiles(root, excludeSetting, MAX_SEARCH_FILES, { ignore }));
+  const needles = index ? C.wordNeedles(opts) : null;
+  let pruned = 0; // 索引確定不符合、沒有讀的檔案數
   const out = [];
   const skipped = { binary: 0, large: 0 };
   let total = 0;
@@ -149,6 +140,7 @@ async function search(root, opts, scopeArg, onProgress = null) {
       const rel = list[i];
       if (skipSet.has(rel) || (!opts.only && !keep(rel))) continue;
       if (binaryExt(rel)) { skipped.binary++; continue; }
+      if (needles && !C.blobMayMatch(index.get(rel), needles)) { pruned++; continue; }
       let abs;
       try { abs = links && !links.has(rel) ? path.join(root, rel) : resolve(rel); } catch { continue; }
       let r;
@@ -169,10 +161,10 @@ async function search(root, opts, scopeArg, onProgress = null) {
   await Promise.all(Array.from({ length: CONCURRENCY }, worker));
   if (!live()) return { canceled: true };
   if (onProgress) {
-    return { files: out.slice(sent).map(strip), streamed: true, total, searched, skipped, truncated, tooMany, hidden, ignored };
+    return { files: out.slice(sent).map(strip), streamed: true, total, searched, skipped, truncated, tooMany, hidden, ignored, pruned, indexed: !!needles };
   }
   out.sort((a, b) => a.i - b.i);
-  return { files: out.map(strip), total, searched, skipped, truncated, tooMany, hidden, ignored };
+  return { files: out.map(strip), total, searched, skipped, truncated, tooMany, hidden, ignored, pruned, indexed: !!needles };
 }
 
 function cancel() { current++; }

@@ -5,9 +5,15 @@
  *
  * 保持索引最新的方式：
  *   - 全面檢查：走過專案、比對每個檔案的修改時間與大小，只重新解析有變的（第一次查詢、範圍設定改變、沒有檔案監看時）。
- *   - 檔案監看（configure({ watch: true })，macOS 與 Windows）：記下有變動的路徑，查詢時只處理這些路徑。
+ *   - 檔案監看（configure({ watch: true })，macOS、Windows，以及 Node 20 以上的 Linux）：記下有變動的路徑，查詢時只處理這些路徑。
+ *     Linux 的遞迴監看由 Node 對每個資料夾使用 inotify，超過系統上限時會發生錯誤，此時改回每次查詢都全面檢查。
  *   - 這個擴充自己寫入的檔案（存檔、取代、還原…）由 files.onChange 直接通知，不必等監看事件。
  * 索引存到 configure({ dataDir }) 底下，重新啟動後只要全面檢查一次，不用重新解析整個專案。
+ *
+ * 同一份索引也記住每個文字檔的「字詞袋」（code-core 的 wordBlob），用途：
+ *   - 跨檔案搜尋先排除一定不含查詢字詞的檔案，只讀可能符合的檔案（search.js）；
+ *   - 找呼叫者時只分析含有方法名稱的檔案（callers）。
+ * 程式語言的檔案另外記住定義（含所在類別 owner），供跳到定義、符號搜尋、類別成員使用。
  */
 const fs = require('fs');
 const path = require('path');
@@ -21,18 +27,19 @@ const MAX_FILES = 100000;
 const MAX_RESULTS = 200;
 const MAX_SYMS_PER_FILE = 5000; // 產生出來的檔案（例如 boost 的前置處理標頭）可能有幾萬個，只留前面這些
 const MAX_TEXT = 160; // 每個定義記住的那一行文字（顯示用）
-const MAX_CACHE = 64 * 1024 * 1024; // 存檔超過這個大小就不存（每次重新啟動後重新建立）
+const MAX_CACHE = 256 * 1024 * 1024; // 存檔超過這個大小就不存（每次重新啟動後重新建立）
 const MAX_DIRTY = 5000; // 監看到的變動超過這麼多就改成全面檢查
 const SAVE_DELAY = 3000;
 // 擴充版本變了就不沿用存檔（解析規則可能改了）
-const CACHE_VERSION = `2:${require('../package.json').version}`;
-const WATCH_PLATFORMS = new Set(['darwin', 'win32']);
+const CACHE_VERSION = `3:${require('../package.json').version}`;
+const NODE_MAJOR = Number(process.versions.node.split('.')[0]);
+const WATCH_PLATFORMS = new Set(['darwin', 'win32', ...(NODE_MAJOR >= 20 ? ['linux'] : [])]);
 
 const config = { dataDir: null, watch: false };
 
 /**
  * root → {
- *   files: Map<rel, { mtime, size, family, syms }>, busy: Promise|null,
+ *   files: Map<rel, { mtime, size, family, syms: [name, kind, line, col, text, owner][], words: 字詞袋|null（不知道） }>, busy: Promise|null,
  *   key: 範圍設定（scopeKey）, full: 下次查詢要全面檢查, dirty: Set<rel>（監看到的變動）,
  *   watcher, skipName / ignore: 上次檢查時的排除規則（過濾監看事件用）, saveTimer
  * }
@@ -46,20 +53,29 @@ function configure({ dataDir, watch } = {}) {
   if (watch !== undefined) config.watch = !!watch;
 }
 
+const stats = { parsedFiles: 0, parseMs: 0 };
+
 function parseFile(abs, rel, st) {
   const lang = C.langFor(rel);
   const family = C.symbolFamily(lang);
-  const entry = { mtime: st.mtimeMs, size: st.size, family, syms: [] };
-  if (!family || st.size > MAX_FILE) return entry;
+  const entry = { mtime: st.mtimeMs, size: st.size, family, syms: [], words: null };
+  if (st.size > MAX_FILE) return entry;
   let doc;
   try { doc = files.decodeText(fs.readFileSync(abs)); } catch { return entry; }
   if (doc.binary) return entry;
-  entry.syms = C.symbolsIn(doc.text, lang).slice(0, MAX_SYMS_PER_FILE)
-    .map((s) => [s.name, s.kind, s.line, s.col, s.text.length > MAX_TEXT ? s.text.slice(0, MAX_TEXT) : s.text]);
+  const t0 = Date.now();
+  entry.words = C.wordBlob(doc.text);
+  if (family) {
+    entry.syms = C.outline(doc.text, lang).slice(0, MAX_SYMS_PER_FILE)
+      .map((s) => [s.name, s.kind, s.line, s.col, s.text.length > MAX_TEXT ? s.text.slice(0, MAX_TEXT) : s.text, s.owner]);
+  }
+  stats.parsedFiles++;
+  stats.parseMs += Date.now() - t0;
   return entry;
 }
 
-const indexable = (rel) => !!C.symbolFamily(C.langFor(rel));
+/** 一看副檔名就知道是二進位的檔案不放進索引（與 search.js 相同的清單） */
+const indexable = (rel) => !files.binaryExt(rel);
 
 /* ───────────── 存檔 ───────────── */
 
@@ -75,7 +91,7 @@ function load(idx, root) {
   try {
     const j = JSON.parse(fs.readFileSync(f, 'utf8'));
     if (j.v !== CACHE_VERSION || j.root !== root || !Array.isArray(j.files)) return;
-    for (const [rel, mtime, size, family, syms] of j.files) idx.files.set(rel, { mtime, size, family, syms });
+    for (const [rel, mtime, size, family, syms, words] of j.files) idx.files.set(rel, { mtime, size, family, syms, words: words ?? null });
     idx.key = j.key;
     idx.saved = true;
   } catch { /* 沒有存檔或格式不對：重新建立 */ }
@@ -89,7 +105,7 @@ function save(idx, root) {
   try {
     fs.mkdirSync(path.dirname(f), { recursive: true });
     const list = [];
-    for (const [rel, e] of idx.files) list.push([rel, e.mtime, e.size, e.family, e.syms]);
+    for (const [rel, e] of idx.files) list.push([rel, e.mtime, e.size, e.family, e.syms, e.words]);
     const json = JSON.stringify({ v: CACHE_VERSION, root, key: idx.key, savedAt: Date.now(), files: list });
     if (json.length > MAX_CACHE) { fs.rmSync(f, { force: true }); return; }
     files.writeAtomic(f, json);
@@ -251,6 +267,7 @@ async function refresh(root, scopeArg) {
       idx.dirty.clear();
       r = await scanDirty(idx, root, scope, ignore, dirty);
     }
+    if (mode === 'full') idx.built = true;
     if (r.parsed || r.removed || (mode === 'full' && !idx.saved)) { saveSoon(idx, root); idx.saved = true; }
     return { files: idx.files.size, parsed: r.parsed, removed: r.removed, mode, ms: Date.now() - t0 };
   })();
@@ -272,11 +289,145 @@ async function definitions(root, scopeArg, { name, ci = false, skip = [] }) {
     if (skipSet.has(rel)) continue;
     for (const s of f.syms) {
       if ((ci ? s[0].toLowerCase() : s[0]) !== want) continue;
-      items.push({ rel, file: path.join(root, rel), name: s[0], kind: s[1], line: s[2], col: s[3], text: s[4], family: f.family });
+      items.push({ rel, file: path.join(root, rel), name: s[0], kind: s[1], line: s[2], col: s[3], text: s[4], owner: s[5] || '', family: f.family });
       if (items.length >= MAX_RESULTS) return { items, stats, truncated: true };
     }
   }
   return { items, stats };
+}
+
+/**
+ * 跨檔案搜尋用的字詞篩選。索引已經建立過（或從存檔載入）時，先更新索引再回傳 (rel) => blob|undefined；
+ * blob 為 null／undefined 表示不知道（不在索引裡、太大、字詞太多），搜尋時一律讀檔。
+ * 索引還沒建立時回傳 null，並在背景開始建立（這次搜尋照舊讀每個檔案，不讓第一次搜尋多等建索引的時間）。
+ */
+async function wordFilter(root, scopeArg) {
+  const idx = getIndex(root);
+  const key = scopeKey(scopeOf(scopeArg));
+  const ready = idx.key === key && idx.files.size > 0 && (idx.saved || idx.built);
+  if (!ready) {
+    refresh(root, scopeArg).then(() => { const i = indexes.get(root); if (i) i.built = true; }).catch(() => {});
+    return null;
+  }
+  const r = await refresh(root, scopeArg);
+  return { get: (rel) => { const e = idx.files.get(rel); return e ? e.words : undefined; }, stats: r };
+}
+
+/**
+ * 符號搜尋（整個專案）：query 為名稱（模糊比對）或「類別.方法」「類別.」（列出成員）。
+ * 回傳 { items: [{ rel, file, name, kind, line, col, text, owner, family, score }], stats, truncated }
+ */
+async function workspaceSymbols(root, scopeArg, { query = '', skip = [], limit = MAX_RESULTS, kinds = null } = {}) {
+  const pq = C.parseSymbolQuery(query);
+  if (!pq.name && !pq.owner) return { items: [], stats: null };
+  const stats = await refresh(root, scopeArg);
+  const idx = indexes.get(root);
+  const skipSet = new Set(skip);
+  const kindSet = Array.isArray(kinds) && kinds.length ? new Set(kinds) : null;
+  const all = [];
+  for (const [rel, f] of idx.files) {
+    if (skipSet.has(rel) || !f.syms.length) continue;
+    for (const s of f.syms) {
+      if (kindSet && !kindSet.has(s[1])) continue;
+      const score = C.symbolScore({ name: s[0], owner: s[5] || '' }, pq);
+      if (score < 0) continue;
+      all.push({ rel, s, f, score });
+    }
+  }
+  // 分數高的在前；同分時名稱短、路徑短的在前
+  all.sort((a, b) => b.score - a.score || a.s[0].length - b.s[0].length || a.rel.length - b.rel.length);
+  const items = all.slice(0, limit).map(({ rel, s, f, score }) => ({
+    rel, file: path.join(root, rel), name: s[0], kind: s[1], line: s[2], col: s[3], text: s[4], owner: s[5] || '', family: f.family, score,
+  }));
+  return { items, stats, total: all.length, truncated: all.length > limit };
+}
+
+const MAX_SUBTYPES = 500;
+
+/**
+ * 類別與它的子類別、實作類別的名稱（由類別宣告那一行的 extends／implements／: 判斷，往下找到底）。
+ * 只看名稱，不分套件；用來判斷呼叫端是不是可能在呼叫這個類別的方法。
+ */
+function subtypes(idx, owner) {
+  const decl = [];
+  for (const f of idx.files.values()) {
+    for (const s of f.syms) if (s[1] === '類別' || s[1] === '型別') decl.push(s);
+  }
+  const out = new Set([owner]);
+  let frontier = [owner];
+  while (frontier.length && out.size < MAX_SUBTYPES) {
+    const re = new RegExp(`(?:\\bextends\\b|\\bimplements\\b|:)[^{]*?(?<![\\w$])(?:${frontier.map((n) => n.replace(/\$/g, '\\$')).join('|')})(?![\\w$])`);
+    frontier = [];
+    for (const s of decl) {
+      if (out.has(s[0])) continue;
+      const head = s[4].slice(s[4].indexOf(s[0]) + s[0].length);
+      if (re.test(head)) { out.add(s[0]); frontier.push(s[0]); if (out.size >= MAX_SUBTYPES) break; }
+    }
+  }
+  return out;
+}
+
+/** 同時讀檔的數量 */
+const READ_CONCURRENCY = 8;
+const MAX_CALLER_GROUPS = 5000; // 找呼叫者最多列出的函式數
+
+/**
+ * 找呼叫者：name 的每一個呼叫點與它所在的函式（依函式分組）。
+ * 先用字詞袋挑出含有 name 的檔案（不知道的檔案也讀），再以 code-core.callSitesIn 分析。
+ * opts = { name, owner（定義所在的類別，有提到這個類別的檔案標記 likely）, ci, skip（畫面自己分析的未儲存分頁） }
+ * 回傳 { items: [{ rel, file, family, likely, caller, calls: [{ line, col, text }] }], stats: { files, candidates, scanned, ms, index } }
+ */
+async function callers(root, scopeArg, { name, owner = '', ci = false, skip = [] } = {}) {
+  if (typeof name !== 'string' || !/^[A-Za-z_$][\w$-]{0,199}$/.test(name)) return { items: [], stats: null };
+  const t0 = Date.now();
+  const index = await refresh(root, scopeArg);
+  const idx = indexes.get(root);
+  const skipSet = new Set(skip);
+  const needle = `\n${name.toLowerCase()}\n`;
+  // 呼叫端提到定義所在的類別或它的子類別，才算「很可能」呼叫的是這個方法
+  const ownerNeedles = owner ? [...subtypes(idx, owner)].map((n) => `\n${n.toLowerCase()}\n`) : [];
+  const list = [];
+  for (const [rel, f] of idx.files) {
+    if (!f.family || skipSet.has(rel)) continue;
+    if (f.words != null && !f.words.includes(needle)) continue;
+    list.push([rel, f]);
+  }
+  const items = [];
+  let next = 0;
+  let scanned = 0;
+  let truncated = false;
+  const worker = async () => {
+    while (next < list.length) {
+      const [rel, f] = list[next++];
+      const abs = path.join(root, rel);
+      let buf;
+      try {
+        const st = await fs.promises.stat(abs);
+        if (st.size > MAX_FILE) continue;
+        buf = await fs.promises.readFile(abs);
+      } catch { continue; }
+      const doc = files.decodeText(buf);
+      if (doc.binary) continue;
+      scanned++;
+      const sites = C.callSitesIn(doc.text, C.langFor(rel), name, { ci });
+      if (!sites.length) continue;
+      const likely = !ownerNeedles.length || f.words == null || ownerNeedles.some((n) => f.words.includes(n));
+      for (const g of C.groupCalls(sites)) items.push({ rel, file: abs, family: f.family, likely, ...g });
+      if (items.length >= MAX_CALLER_GROUPS) { truncated = true; break; }
+    }
+  };
+  await Promise.all(Array.from({ length: READ_CONCURRENCY }, worker));
+  items.sort((a, b) => (b.likely - a.likely) || a.rel.localeCompare(b.rel) || ((a.caller ? a.caller.line : 0) - (b.caller ? b.caller.line : 0)));
+  return { items, truncated, stats: { files: idx.files.size, candidates: list.length, scanned, ms: Date.now() - t0, index } };
+}
+
+/** 索引的統計（評估用）：檔案數、字詞袋總大小、符號數、解析時間 */
+function indexStats(root) {
+  const idx = indexes.get(root);
+  if (!idx) return null;
+  let words = 0, syms = 0, unknown = 0;
+  for (const f of idx.files.values()) { if (f.words == null) unknown++; else words += f.words.length; syms += f.syms.length; }
+  return { files: idx.files.size, wordBytes: words, syms, unknown, ...stats };
 }
 
 function closeIndex(root, idx, purge) {
@@ -300,4 +451,4 @@ function close() {
   }
 }
 
-module.exports = { configure, refresh, definitions, forget, close, MAX_FILE, _indexes: indexes, _cacheFile: cacheFile };
+module.exports = { configure, refresh, definitions, wordFilter, workspaceSymbols, callers, indexStats, forget, close, MAX_FILE, _indexes: indexes, _cacheFile: cacheFile };

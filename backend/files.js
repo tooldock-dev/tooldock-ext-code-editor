@@ -216,6 +216,20 @@ function rename(root, rel, name) {
   return { from, file: to, rel: toRel(path.relative(root, to)) };
 }
 
+/** 一看副檔名就知道是二進位的檔案，不必開檔（全部小寫比對） */
+const BINARY_EXT = new Set([
+  'png', 'jpg', 'jpeg', 'gif', 'bmp', 'ico', 'icns', 'webp', 'tif', 'tiff', 'psd', 'heic',
+  'pdf', 'zip', 'gz', 'tgz', 'bz2', 'xz', '7z', 'rar', 'jar', 'war', 'ear', 'aar', 'apk', 'ipa', 'dmg', 'iso',
+  'class', 'o', 'obj', 'a', 'lib', 'so', 'dylib', 'dll', 'exe', 'pcm', 'swiftmodule', 'pyc', 'pyo', 'wasm',
+  'mp3', 'mp4', 'm4a', 'mov', 'avi', 'mkv', 'wav', 'flac', 'ogg', 'webm',
+  'ttf', 'otf', 'woff', 'woff2', 'eot', 'sqlite', 'sqlite3', 'jks', 'keystore', 'p12',
+]);
+
+function binaryExt(rel) {
+  const dot = rel.lastIndexOf('.');
+  return dot > rel.lastIndexOf('/') + 1 && BINARY_EXT.has(rel.slice(dot + 1).toLowerCase());
+}
+
 module.exports = {
-  excluder, inside, resolver, resolveIn, listDir, listFiles, onChange, notifyChange, decodeText, readText, encodeText, writeAtomic, writeText, create, rename, isBinary, toRel, MAX_OPEN,
+  binaryExt, excluder, inside, resolver, resolveIn, listDir, listFiles, onChange, notifyChange, decodeText, readText, encodeText, writeAtomic, writeText, create, rename, isBinary, toRel, MAX_OPEN,
 };

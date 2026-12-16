@@ -2532,6 +2532,8 @@ function setSide(side) {
   $('#filesPane').hidden = side !== 'files';
   $('#gitPane').hidden = side !== 'git';
   $('#searchPane').hidden = side !== 'search';
+  $('#callsPane').hidden = side !== 'calls';
+  if (side === 'calls') renderCalls();
   if (side === 'git' && !st.git) refreshGit();
   if (side === 'search') renderSearch();
   saveStateSoon();
@@ -3922,6 +3924,338 @@ function bindDefinitions() {
   });
 }
 
+/* ───────────── 符號搜尋（整個專案／目前檔案） ───────────── */
+
+/**
+ * ⌘T：整個專案的符號（名稱模糊比對；「類別.」列出類別的成員，「類別.方法」只找那個類別的方法）
+ * ⇧⌘O：目前檔案的大綱（依所在類別縮排）
+ * 專案的符號來自後端索引；尚未儲存的分頁以編輯器內容解析。
+ */
+const symPick = { mode: 'workspace', list: [], sel: 0, seq: 0, timer: null, tab: null };
+
+function dirtyTabs() {
+  const out = [];
+  for (const x of st.tabs) {
+    if (x.kind !== 'file' || !x.file || x.unavailable || x.decompiled) continue;
+    const rel = relOf(x.file);
+    if (rel !== null && isDirty(x)) out.push({ tab: x, rel });
+  }
+  return out;
+}
+
+function openSymbolPicker(mode) {
+  const t = codeTab();
+  if (mode === 'file' && !t) { notice('請先開啟檔案'); return; }
+  if (mode === 'workspace' && !st.pid) { notice('請先開啟專案'); return; }
+  symPick.mode = mode;
+  symPick.tab = t;
+  const box = $('#symPick');
+  box.hidden = false;
+  const input = $('#symQuery');
+  input.placeholder = mode === 'file'
+    ? `${t ? basename(t.file || t.name || '') : ''} 的符號：輸入名稱篩選`
+    : '整個專案的符號：名稱、駝峰字首（gU → getUser）、「類別.」列出成員、「類別.方法」';
+  input.value = '';
+  symPick.list = [];
+  symPick.sel = 0;
+  renderSymbols(mode === 'file' ? '' : null);
+  input.focus();
+}
+
+function closeSymbolPicker(refocus = true) {
+  const box = $('#symPick');
+  if (box.hidden) return;
+  box.hidden = true;
+  clearTimeout(symPick.timer);
+  symPick.seq++;
+  const t = codeTab();
+  if (refocus && t) t.view.focus();
+}
+
+/** 目前檔案的大綱，依查詢篩選；沒有查詢時依位置排列 */
+function fileSymbols(t, q) {
+  const items = C.outline(t.view.text, t.lang).map((s) => ({ ...s, file: t.file, rel: t.file ? relOf(t.file) ?? basename(t.file) : t.name }));
+  if (!q) return withDepth(items);
+  const pq = C.parseSymbolQuery(q);
+  return items.map((s) => ({ ...s, score: C.symbolScore(s, pq) })).filter((s) => s.score >= 0).sort((a, b) => b.score - a.score || a.line - b.line);
+}
+
+/** 大綱的縮排層數（被幾個類別包住）：依位置排序後用堆疊記住目前在哪些類別裡 */
+function withDepth(items) {
+  const sorted = [...items].sort((a, b) => a.start - b.start || b.end - a.end);
+  const stack = [];
+  return sorted.map((s) => {
+    while (stack.length && stack[stack.length - 1].end < s.end) stack.pop();
+    const depth = Math.min(stack.length, 6);
+    if (s.kind === '類別' || s.kind === '型別') stack.push(s);
+    return { ...s, depth };
+  });
+}
+
+async function workspaceSymbols(q) {
+  const pq = C.parseSymbolQuery(q);
+  const local = [];
+  const skip = [];
+  for (const { tab, rel } of dirtyTabs()) {
+    skip.push(rel);
+    for (const s of C.outline(tab.view.text, tab.lang)) {
+      const score = C.symbolScore(s, pq);
+      if (score >= 0) local.push({ ...s, rel, file: tab.file, score });
+    }
+  }
+  const r = await td.invoke('workspaceSymbols', { id: st.pid, query: q, skip });
+  const items = [...local, ...r.items].sort((a, b) => b.score - a.score || a.name.length - b.name.length || a.rel.length - b.rel.length);
+  return { items, total: (r.total || 0) + local.length, truncated: r.truncated };
+}
+
+async function renderSymbols(qArg) {
+  const q = qArg === null ? '' : (qArg ?? $('#symQuery').value.trim());
+  const list = $('#symList');
+  const seq = ++symPick.seq;
+  let items;
+  let head;
+  if (symPick.mode === 'file') {
+    const t = symPick.tab;
+    if (!t || t.view === undefined) return;
+    if (!C.symbolFamily(t.lang)) { list.innerHTML = `<div class="label">${esc(C.LANG_NAME[t.lang] || t.lang)} 沒有定義規則</div>`; return; }
+    items = fileSymbols(t, q);
+    head = `${items.length} 個符號`;
+  } else {
+    if (!q) { list.innerHTML = '<div class="label">輸入名稱開始搜尋。↑↓ 選擇・Enter 開啟・Esc 關閉</div>'; symPick.list = []; return; }
+    const timer = setTimeout(() => { if (seq === symPick.seq) list.innerHTML = '<div class="label">搜尋中…（第一次會建立索引）</div>'; }, 250);
+    let r;
+    try { r = await workspaceSymbols(q); } catch (err) { list.innerHTML = `<div class="label">${esc(err.message)}</div>`; return; } finally { clearTimeout(timer); }
+    if (seq !== symPick.seq) return;
+    items = r.items;
+    head = `${r.total} 個符號${r.truncated ? `（列出前 ${items.length} 個）` : ''}`;
+  }
+  symPick.list = items.slice(0, 300);
+  symPick.sel = 0;
+  list.innerHTML = `<div class="label">${esc(head)}　↑↓ 選擇・Enter 開啟・Esc 關閉</div>`
+    + symPick.list.map((d, i) => `<button class="item dp${i === 0 ? ' on' : ''}" data-i="${i}" title="${esc(`${d.rel}:${d.line}`)}" style="${d.depth ? `padding-left:${10 + d.depth * 14}px` : ''}">`
+      + `<span class="row1"><span class="kd">${esc(d.kind)}</span><span class="nm">${esc(d.name)}</span>`
+      + `${d.owner && symPick.mode === 'workspace' ? `<span class="ow">${esc(d.owner)}</span>` : ''}`
+      + `<span class="loc">${esc(symPick.mode === 'file' ? `${d.line}` : `${basename(d.rel)}:${d.line}`)}</span>`
+      + `${symPick.mode === 'workspace' ? `<span class="dir">${esc(dirname(d.rel))}</span>` : ''}</span>`
+      + `<span class="pv">${esc(d.text)}</span></button>`).join('');
+}
+
+function markSymPick() {
+  $$('#symList .dp').forEach((b, i) => b.classList.toggle('on', i === symPick.sel));
+  const on = $('#symList .dp.on');
+  if (on) on.scrollIntoView({ block: 'nearest' });
+}
+
+function bindSymbolPicker() {
+  const input = $('#symQuery');
+  input.addEventListener('input', () => {
+    clearTimeout(symPick.timer);
+    if (symPick.mode === 'file') renderSymbols();
+    else symPick.timer = setTimeout(() => renderSymbols().catch(fail), 90);
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      symPick.sel = Math.max(0, Math.min(symPick.list.length - 1, symPick.sel + (e.key === 'ArrowDown' ? 1 : -1)));
+      markSymPick();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const d = symPick.list[symPick.sel];
+      closeSymbolPicker(false);
+      if (d) openDefinition(d).catch(fail);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeSymbolPicker();
+    }
+  });
+  const list = $('#symList');
+  list.addEventListener('mousedown', (e) => e.preventDefault()); // 保持輸入框的焦點
+  list.addEventListener('click', (e) => {
+    const b = e.target.closest('.dp');
+    if (!b) return;
+    const d = symPick.list[Number(b.dataset.i)];
+    closeSymbolPicker(false);
+    if (d) openDefinition(d).catch(fail);
+  });
+  input.addEventListener('blur', () => setTimeout(() => { if (!$('#symPick').contains(document.activeElement)) closeSymbolPicker(false); }, 0));
+}
+
+/* ───────────── 呼叫階層（誰呼叫了這個方法） ───────────── */
+
+/**
+ * 以文字分析（不分析型別）找出呼叫點：同名但屬於其他類別的方法也會被列出，
+ * 所以呼叫端檔案沒有提到定義所在類別的結果歸到「可能是其他同名方法」。
+ * 節點：{ name, owner, kind, rel, file, line, col, calls, likely, children, open, loading, recursive, depth }
+ */
+const callsState = { root: null, seq: 0, nodes: [] };
+
+/** 游標所在的名稱與它所在的類別 */
+async function callTarget(t) {
+  const w = C.wordAt(t.view.ta.value, t.view.ta.selectionStart, t.lang);
+  if (!w) return null;
+  const items = C.outline(t.view.text, t.lang);
+  // 游標就在定義上：用大綱的 owner
+  const self = items.find((s) => s.name === w.name && s.start === w.start);
+  if (self) return { name: w.name, owner: self.owner, kind: self.kind, file: t.file, rel: t.file ? relOf(t.file) : null, line: self.line, col: self.col };
+  // 在呼叫點上：找定義（排序最前面的）
+  let defs = [];
+  try { defs = await findDefinitions(w.name, t); } catch { /* 找不到定義也可以找呼叫者 */ }
+  const rel = t.file ? relOf(t.file) ?? t.file : null;
+  const ranked = C.rankDefinitions(defs, { rel, family: C.symbolFamily(t.lang), hints: C.importHints(t.view.ta.value, w.name, t.lang, rel || '') });
+  const d = ranked[0];
+  return { name: w.name, owner: d ? d.owner || '' : '', kind: d ? d.kind : '', file: d ? d.file : null, rel: d ? d.rel : null, line: d ? d.line : 0, col: d ? d.col : 0 };
+}
+
+async function showCallHierarchy(t = codeTab()) {
+  if (!t) { notice('請先開啟檔案'); return; }
+  const target = await callTarget(t);
+  if (!target) { notice('游標不在名稱上'); return; }
+  callsState.root = { ...target, children: null, open: true, depth: 0, calls: [] };
+  setSide('calls');
+  await loadCallers(callsState.root);
+}
+
+/** 找節點的呼叫者：專案索引＋尚未儲存的分頁 */
+async function loadCallers(node) {
+  node.loading = true;
+  renderCalls();
+  const seq = callsState.seq;
+  const ci = node.file ? C.symbolCaseInsensitive(C.langFor(node.file)) : false;
+  const local = [];
+  const skip = [];
+  for (const { tab, rel } of dirtyTabs()) {
+    skip.push(rel);
+    const sites = C.callSitesIn(tab.view.text, tab.lang, node.name, { ci });
+    const likely = !node.owner || new RegExp(`(^|[^\\w$])${node.owner.replace(/\$/g, '\\$')}([^\\w$]|$)`).test(tab.view.text);
+    for (const g of C.groupCalls(sites)) local.push({ rel, file: tab.file, likely, ...g });
+  }
+  let r = { items: [], stats: null };
+  try {
+    if (st.pid) r = await td.invoke('callers', { id: st.pid, name: node.name, owner: node.owner || '', ci, skip });
+  } catch (err) { node.loading = false; node.error = err.message; renderCalls(); return; }
+  if (seq !== callsState.seq) return;
+  const ancestors = [];
+  for (let p = node; p; p = p.parent) ancestors.push(`${p.owner}.${p.name}`);
+  node.children = [...local, ...r.items].map((g) => {
+    const c = g.caller;
+    const key = c ? `${c.owner}.${c.name}` : '';
+    return {
+      parent: node, depth: node.depth + 1, likely: g.likely, rel: g.rel, file: g.file, calls: g.calls,
+      name: c ? c.name : '', owner: c ? c.owner : '', kind: c ? c.kind : '', line: c ? c.line : g.calls[0].line, col: c ? c.col : 1,
+      top: !c, recursive: !!c && ancestors.includes(key), children: null, open: false,
+    };
+  }).sort((a, b) => (b.likely - a.likely) || a.rel.localeCompare(b.rel) || a.line - b.line);
+  node.truncated = r.truncated;
+  node.stats = r.stats;
+  node.loading = false;
+  renderCalls();
+}
+
+function callLabel(n) {
+  if (n.top) return '（檔案最上層）';
+  return n.owner ? `${n.owner}.${n.name}` : n.name;
+}
+
+function renderCalls() {
+  const box = $('#callsList');
+  const head = $('#callsHead');
+  const root = callsState.root;
+  if (!root) {
+    head.innerHTML = '';
+    box.innerHTML = `<div class="empty-msg">把游標放在方法名稱上，按 ${esc(keyLabel('callHierarchy') || '「呼叫階層」')} 查看誰呼叫它；展開每一層可以繼續往上找。</div>`;
+    return;
+  }
+  const total = root.children ? root.children.reduce((s, c) => s + c.calls.length, 0) : 0;
+  const s = root.stats;
+  head.innerHTML = `<div class="ch-title">誰呼叫 <b>${esc(callLabel(root))}</b></div>`
+    + `<div class="ch-sub">${root.loading ? '搜尋中…' : `${total} 處、${root.children ? root.children.length : 0} 個函式${root.truncated ? '（已達上限）' : ''}`}`
+    + `${s ? `・分析 ${s.scanned}／${s.files} 個檔案・${s.ms} ms` : ''}`
+    + `${root.file ? `　<button class="linkish" data-act="def">前往定義</button>` : ''}　<button class="linkish" data-act="refresh">重新整理</button></div>`;
+  const rows = [];
+  callsState.nodes = [];
+  const walk = (n) => {
+    if (!n.children) return;
+    let otherShown = false;
+    for (const c of n.children) {
+      if (!c.likely && !otherShown && n.children.some((x) => x.likely)) {
+        otherShown = true;
+        rows.push(`<div class="ch-sep" style="padding-left:${8 + c.depth * 14}px">可能是其他同名方法：呼叫端沒有提到 ${esc(n.owner || '定義所在的類別')}${n.owner ? '與它的子類別' : ''}</div>`);
+      }
+      const i = callsState.nodes.push(c) - 1;
+      const canOpen = !c.top && !c.recursive && c.depth < 12;
+      // 名稱固定顯示；類別名稱與檔案在後面，側欄太窄時截斷（完整位置在提示）
+      const where = c.top ? `${basename(c.rel)}:${c.line}` : `${c.owner ? `${c.owner} · ` : ''}${basename(c.rel)}:${c.line}`;
+      rows.push(`<div class="row ch-node${c.likely ? '' : ' unlikely'}" data-i="${i}" style="padding-left:${4 + c.depth * 14}px" title="${esc(`${callLabel(c)}\n${c.rel}:${c.line}\n${c.calls.length} 處呼叫`)}">`
+        + `<span class="tw">${canOpen ? (c.open ? '▾' : '▸') : ''}</span>`
+        + `<span class="nm">${esc(c.top ? '（檔案最上層）' : c.name)}</span>`
+        + `${c.recursive ? '<span class="dim">（遞迴）</span>' : ''}`
+        + `<span class="loc">${esc(where)}</span><span class="cnt">${c.calls.length}</span></div>`);
+      if (c.open) {
+        for (let k = 0; k < c.calls.length; k++) {
+          const call = c.calls[k];
+          rows.push(`<div class="row ch-call" data-i="${i}" data-k="${k}" style="padding-left:${22 + (c.depth + 1) * 14}px" title="${esc(`${c.rel}:${call.line}`)}">`
+            + `<span class="ln">${call.line}</span><span class="pv">${esc(call.text)}</span></div>`);
+        }
+        if (c.loading) rows.push(`<div class="row dim" style="padding-left:${22 + (c.depth + 1) * 14}px">搜尋中…</div>`);
+        else if (c.error) rows.push(`<div class="row dim" style="padding-left:${22 + (c.depth + 1) * 14}px">${esc(c.error)}</div>`);
+        else if (c.children && !c.children.length) rows.push(`<div class="row dim" style="padding-left:${22 + (c.depth + 1) * 14}px">沒有找到呼叫者（測試、進入點、框架或反射呼叫）</div>`);
+        walk(c);
+      }
+    }
+  };
+  walk(root);
+  if (root.error) rows.push(`<div class="empty-msg">${esc(root.error)}</div>`);
+  else if (root.children && !root.children.length) rows.push('<div class="empty-msg">沒有找到呼叫者（只分析專案中有定義規則的程式檔）</div>');
+  box.innerHTML = rows.join('');
+}
+
+/** 打開呼叫點並選取名稱 */
+async function openCall(n, call) {
+  pushNav();
+  const t = await openFile(n.file);
+  if (!t || t.unavailable) return;
+  const text = t.view.ta.value;
+  const ls = C.lineStart(text, call.line);
+  const name = n.parent ? n.parent.name : '';
+  let s = ls + call.col - 1;
+  if (text.slice(s, s + name.length) !== name) { const i = text.indexOf(name, ls); s = i >= 0 && i - ls < 400 ? i : ls; }
+  t.view.focus();
+  t.view.ta.setSelectionRange(s, s + (text.slice(s, s + name.length) === name ? name.length : 0));
+  t.view.onCaret();
+  t.view.reveal(true);
+  t.view.markHit(t.view.caretLine());
+}
+
+function bindCalls() {
+  $('#callsList').addEventListener('click', (e) => {
+    const row = e.target.closest('.row[data-i]');
+    if (!row) return;
+    const n = callsState.nodes[Number(row.dataset.i)];
+    if (!n) return;
+    if (row.dataset.k !== undefined) { openCall(n, n.calls[Number(row.dataset.k)]).catch(fail); return; }
+    const canOpen = !n.top && !n.recursive && n.depth < 12;
+    if (e.target.closest('.tw') || e.detail === 2 || !canOpen) {
+      if (canOpen) {
+        n.open = !n.open;
+        if (n.open && !n.children) loadCallers(n).catch(fail); else renderCalls();
+      }
+      if (!canOpen || e.detail === 2) openCall(n, n.calls[0]).catch(fail);
+      return;
+    }
+    // 單擊：展開並跳到第一個呼叫點
+    if (!n.open) { n.open = true; if (!n.children) loadCallers(n).catch(fail); else renderCalls(); }
+    openCall(n, n.calls[0]).catch(fail);
+  });
+  $('#callsHead').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-act]');
+    const root = callsState.root;
+    if (!b || !root) return;
+    if (b.dataset.act === 'refresh') { callsState.seq++; root.children = null; loadCallers(root).catch(fail); }
+    if (b.dataset.act === 'def' && root.file) openDefinition({ file: root.file, line: root.line, col: root.col, name: root.name }).catch(fail);
+  });
+}
+
 /* ───────────── 鍵盤快捷鍵 ───────────── */
 
 /**
@@ -3943,6 +4277,9 @@ const KEY_COMMANDS = [
   { id: 'gotoLine', group: '前往', title: '前往行…', mac: ['Ctrl+G', 'Mod+L'], win: ['Mod+G', 'Mod+L'], run: () => gotoLine() },
   { id: 'definition', group: '前往', title: '跳到定義', mac: ['F12'], win: ['F12'], run: () => goToDefinition() },
   { id: 'references', group: '前往', title: '尋找所有參考', mac: ['Shift+F12'], win: ['Shift+F12'], run: () => referencesAtCaret() },
+  { id: 'workspaceSymbol', group: '前往', title: '搜尋符號（整個專案、類別成員）', mac: ['Mod+T'], win: ['Mod+T'], run: () => openSymbolPicker('workspace') },
+  { id: 'fileSymbol', group: '前往', title: '目前檔案的符號（大綱）', mac: ['Mod+Shift+O'], win: ['Mod+Shift+O'], run: () => openSymbolPicker('file') },
+  { id: 'callHierarchy', group: '前往', title: '呼叫階層（誰呼叫這個方法）', mac: ['Alt+Shift+H'], win: ['Alt+Shift+H'], run: () => showCallHierarchy().catch(fail) },
   { id: 'navBack', group: '前往', title: '回到上一個位置', mac: ['Ctrl+-'], win: ['Alt+Left'], run: () => navGo(-1) },
   { id: 'navForward', group: '前往', title: '前往下一個位置', mac: ['Ctrl+Shift+-'], win: ['Alt+Right'], run: () => navGo(1) },
   { id: 'toggleComment', group: '編輯', title: '切換行註解', mac: ['Mod+/'], win: ['Mod+/'], editor: true, run: () => toggleCommentAtCaret() },
@@ -4544,6 +4881,8 @@ async function setup() {
   bind();
   bindSearch();
   bindDefinitions();
+  bindSymbolPicker();
+  bindCalls();
   bindKeysPanel();
   loadSearchPrefs();
   busy.step('讀取設定與專案清單');

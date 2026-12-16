@@ -356,6 +356,33 @@ body.mod-down .code textarea { cursor: pointer; }
 #defPick .dp .loc { flex: none; color: var(--info); font-size: 12px; }
 #defPick .dp .dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-faint); font-size: 11px; }
 #defPick .dp .pv { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-muted); font-family: var(--mono); font-size: 11px; }
+#defPick .dp .ow, #symPick .dp .ow { flex: none; color: var(--fg-muted); font-size: 12px; }
+#symPick { position: fixed; z-index: 40; top: 48px; left: 50%; transform: translateX(-50%); width: min(680px, 86vw); padding: 6px; }
+#symPick input { width: 100%; box-sizing: border-box; height: 30px; margin-bottom: 4px; padding: 0 8px; font-size: 13px; }
+#symList { max-height: 60vh; overflow: auto; }
+#symList .label { padding: 4px 10px 6px; }
+#symPick .dp { flex-direction: column; align-items: stretch; gap: 1px; height: auto; min-height: 0; padding: 5px 10px; white-space: normal; }
+#symPick .dp.on { background: var(--bg-active); }
+#symPick .dp .row1 { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+#symPick .dp .kd { flex: none; padding: 0 5px; border-radius: 3px; background: var(--bg-active); color: var(--fg-muted); font-size: 10px; }
+#symPick .dp .nm { flex: none; color: var(--fg-strong); font-weight: 600; }
+#symPick .dp .loc { flex: none; color: var(--info); font-size: 12px; }
+#symPick .dp .dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-faint); font-size: 11px; }
+#symPick .dp .pv { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-muted); font-family: var(--mono); font-size: 11px; }
+#callsHead { padding: 8px 10px 6px; border-bottom: 1px solid var(--border); font-size: 12px; }
+#callsHead .ch-title { margin-bottom: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#callsHead .ch-sub { color: var(--fg-faint); font-size: 11px; }
+#callsList .row { gap: 6px; white-space: nowrap; }
+#callsList .tw { flex: none; width: 12px; color: var(--fg-faint); text-align: center; }
+#callsList .kd { flex: none; padding: 0 4px; border-radius: 3px; background: var(--bg-active); color: var(--fg-muted); font-size: 10px; }
+#callsList .nm { flex: none; max-width: 70%; overflow: hidden; text-overflow: ellipsis; color: var(--fg-strong); }
+#callsList .loc { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fg-faint); font-size: 11px; }
+#callsList .cnt { flex: none; padding: 0 6px; border-radius: 9px; background: var(--bg-active); color: var(--fg-muted); font-size: 11px; }
+#callsList .ch-call .ln { flex: none; min-width: 28px; color: var(--fg-faint); font-size: 11px; text-align: right; }
+#callsList .ch-call .pv { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fg-muted); font-family: var(--mono); font-size: 11px; }
+#callsList .unlikely .nm { color: var(--fg-muted); }
+#callsList .ch-sep { padding: 6px 8px 2px; color: var(--fg-faint); font-size: 11px; }
+#callsList .dim { color: var(--fg-faint); font-size: 11px; }
 
 /* 鍵盤快捷鍵面板 */
 #keysPanel { position: fixed; inset: 0; z-index: 45; display: flex; align-items: flex-start; justify-content: center; padding-top: 6vh; background: rgba(0, 0, 0, .35); }

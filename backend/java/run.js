@@ -62,6 +62,23 @@ function utf8Console(vmOpts, env) {
   return opts;
 }
 
+/**
+ * 啟動加速（開發時的執行、偵錯、測試）：
+ *   -XX:TieredStopAtLevel=1：只用 C1 編譯器，啟動期間少花 CPU 在 C2 最佳化（Spring Boot 啟動約快 15～30%）；
+ *   -XX:+UseSerialGC：小 heap 時啟動較快、記憶體較少。
+ * 長時間執行、要量效能時在 Java 環境把「啟動加速」關掉（.devloop/devloop.properties 的 fastStart=false）。
+ * 使用者自己在 VM 選項指定了 JIT 或 GC 時不加。
+ * 試過但不採用：AppCDS（-XX:+AutoCreateSharedArchive）在 classpath 有類別資料夾時不會建立封存、只印警告，
+ * 而且和偵錯用的 jdwp 代理一起使用時 JVM 無法啟動。
+ */
+function fastStartOpts(vmOpts, cfg) {
+  if (/^(false|0|no|off)$/i.test(String(cfg.fastStart || '').trim())) return [];
+  const out = [];
+  if (!vmOpts.some((o) => o.startsWith('-XX:TieredStopAtLevel') || o === '-XX:-TieredCompilation' || o === '-Xint')) out.push('-XX:TieredStopAtLevel=1');
+  if (!vmOpts.some((o) => /^-XX:\+Use\w*GC$/.test(o))) out.push('-XX:+UseSerialGC');
+  return out;
+}
+
 const decodeXml = (s) => String(s).replace(/&(lt|gt|amp|quot|apos|#(\d+)|#x([0-9a-f]+));/gi, (_, e, d, h) => (
   d ? String.fromCodePoint(Number(d)) : h ? String.fromCodePoint(parseInt(h, 16)) : { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" }[e.toLowerCase()]));
 
@@ -142,7 +159,7 @@ class JavaRunner extends EventEmitter {
     const cfg = props.load(o.root);
     const vmOpts = props.splitArgs(o.kind === 'test' ? (cfg.testVmOptions || cfg.vmOptions) : cfg.vmOptions);
     const env = { ...process.env, ...props.parseEnv(cfg.env), JAVA_HOME: jdk.home };
-    const enc = utf8Console(vmOpts, env);
+    const enc = [...fastStartOpts(vmOpts, cfg), ...utf8Console(vmOpts, env)];
     const cwd = cfg.workDir ? path.resolve(o.root, cfg.workDir) : b.layout.root;
     let args;
     let classpath = b.classpath;
@@ -311,4 +328,4 @@ class JavaRunner extends EventEmitter {
   }
 }
 
-module.exports = { JavaRunner, parseJUnitXml, JUNIT_JAR };
+module.exports = { JavaRunner, parseJUnitXml, fastStartOpts, JUNIT_JAR };

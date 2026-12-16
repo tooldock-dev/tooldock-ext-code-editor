@@ -112,6 +112,12 @@
           "title": "搜尋時套用 .gitignore",
           "description": "git 專案裡被 .gitignore 忽略的檔案（例如 build、dist）不搜尋，也不列入跳到定義"
         },
+        "codeEditor.searchIndex": {
+          "type": "boolean",
+          "default": true,
+          "title": "跨檔案搜尋使用索引",
+          "description": "跨檔案搜尋使用字詞索引：先排除一定不含查詢字詞的檔案，只讀可能符合的檔案（規則運算式不適用）。索引和跳到定義共用。"
+        },
         "codeEditor.gitPath": {
           "type": "string",
           "default": "",

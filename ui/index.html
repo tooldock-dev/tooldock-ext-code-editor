@@ -38,6 +38,7 @@
     <div id="sideTabs">
       <button data-side="files" class="on">檔案</button>
       <button data-side="search">搜尋</button>
+      <button data-side="calls" title="呼叫階層：誰呼叫這個方法">呼叫</button>
       <button data-side="git">變更 <span class="badge" id="gitCount" hidden>0</span></button>
     </div>
 
@@ -82,6 +83,11 @@
       </div>
       <div id="sBar"></div>
       <div id="sResults" class="list" tabindex="0"></div>
+    </section>
+
+    <section id="callsPane" class="pane" hidden>
+      <div id="callsHead"></div>
+      <div id="callsList" class="list" tabindex="0"></div>
     </section>
 
     <section id="gitPane" class="pane" hidden>
@@ -178,6 +184,10 @@
 
   <div id="ctxMenu" class="menu" hidden></div>
   <div id="defPick" class="menu" tabindex="-1" hidden></div>
+  <div id="symPick" class="menu" hidden>
+    <input id="symQuery" spellcheck="false" autocomplete="off">
+    <div id="symList"></div>
+  </div>
 
   <div id="keysPanel" hidden>
     <div id="keysBox" role="dialog" aria-label="鍵盤快捷鍵">
@@ -210,6 +220,7 @@
       <label>測試的 VM 選項（空白時用上面的 VM 選項） <input id="je-testVmOptions" spellcheck="false" autocomplete="off"></label>
       <label>環境變數 <input id="je-env" placeholder="A=1;B=2" spellcheck="false" autocomplete="off"></label>
       <label>工作資料夾（相對於專案，空白時用模組資料夾） <input id="je-workDir" spellcheck="false" autocomplete="off"></label>
+      <label class="inline" title="執行、偵錯、測試時加上 -XX:TieredStopAtLevel=1 -XX:+UseSerialGC（VM 選項已指定 JIT 或 GC 時不加）。要量效能或長時間執行時關閉。"><input type="checkbox" id="jeFastStart" checked> 啟動加速（只用 C1 編譯器、Serial GC，Spring Boot 啟動約快 15～30%）</label>
       <div id="jeWhere" class="je-hint"></div>
       <fieldset>
         <legend>附加偵錯器到執行中的程式</legend>
