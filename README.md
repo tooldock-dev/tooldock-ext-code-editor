@@ -128,7 +128,8 @@ ToolDock 1.4.0 以上可以從擴充商店安裝。ToolDock 1.8.x 曾經內建�
 - **Java 執行與偵錯**（Java 檔案）：
   - **▶ 執行／偵錯**：`main` 方法（含 Java 25 的 `void main()`）、JUnit 測試方法（`@Test`、`@ParameterizedTest`…）與測試類別（含 `@Nested`）的行號旁有 ▶，點了選「執行」或「偵錯」。游標所在的目標也可以用快捷鍵執行（見下方表格）。執行前會先儲存修改過的檔案。
   - **更快的編譯與啟動**：javac 由常駐的編譯服務執行（每個 JDK 一個，閒置 10 分鐘後結束），改一個檔案後的編譯不用再等 JVM 與 javac 啟動；常駐服務第一次啟動也用 AppCDS 封存檔（HotSpot JDK 19 以上）或 OpenJ9 的共享類別快取加速；開啟 Java 檔案時就在背景先啟動並暖機，已經執行過的專案存檔時也會在背景先編譯，按下 ▶ 時通常不需要再編譯。執行、偵錯、測試預設加上「啟動加速」（`-XX:TieredStopAtLevel=1 -XX:+UseSerialGC`，VM 選項已指定 JIT 或 GC 時不加），可以在 Java 環境關閉。實測見[設計文件](docs/design/2026-12-16-code-navigation-index.md)。
-  - **編譯**：Maven 專案（往上找得到 `pom.xml`）第一次用 `mvn dependency:build-classpath` 取得相依套件（存在 `.devloop/run/test.cp`，`pom.xml` 改了才重新取得），之後只用 javac 編譯改過的檔案與用到它們的檔案，輸出到 `target/classes`、`target/test-classes`；有 `mvnw` 時優先使用。一般專案的原始碼資料夾由 `package` 推算，`lib/`、`libs/` 的 jar 加入 classpath，輸出到 `.devloop/run/`。換了 JDK 會全部重新編譯。編譯錯誤可以點，直接跳到那一行。
+  - **Maven 相依套件同步**：和執行分開，是獨立的「📦 Maven 相依套件」工作（在執行面板有自己的分頁、輸出與停止按鈕），用 `mvn dependency:build-classpath` 取得相依套件，存在 `.devloop/run/test.cp`；同一個模組同時只跑一個。第一次或 `pom.xml` 改過時，執行會自動啟動（或等待進行中的）同步工作完成後再編譯；也可以從 ▶ 選單或「Java 環境」手動同步。有 `mvnw` 時優先使用。
+  - **編譯**：Maven 專案（往上找得到 `pom.xml`）不跑 mvn，只用上面同步好的 classpath 和 javac 編譯改過的檔案與用到它們的檔案，輸出到 `target/classes`、`target/test-classes`。一般專案的原始碼資料夾由 `package` 推算，`lib/`、`libs/` 的 jar 加入 classpath，輸出到 `.devloop/run/`。換了 JDK 會全部重新編譯。編譯錯誤可以點，直接跳到那一行。
   - **JUnit**：用內附的 JUnit Platform Console Launcher 1.11.4 執行（JUnit 5；專案有 JUnit 4 時也能跑），面板的「測試」列出每個測試的通過／失敗／略過、時間與失敗原因，點了跳到測試方法。
   - **中斷點**：點行號放／取消（右鍵有更多選項），編輯時跟著行移動，依專案記住。偵錯中沒有綁定成功的中斷點顯示為空心。
   - **偵錯**：停下來時開啟那個檔案並標示目前的行；面板的「偵錯」可以切換執行緒、點堆疊的每一層，變數樹可以展開 `this`、區域變數、靜態欄位、物件欄位（含父類別）、陣列，以及 `List`、`Set`、`Map` 的內容（顯示 `size`，展開列出元素或 key／value）；字串、包裝型別、列舉直接顯示值。未處理的例外也會停下來。
@@ -289,7 +290,8 @@ backend/
   java/
     jdks.js     找電腦上的 JDK、讀版本
     props.js    專案的 .devloop 設定（JDK、VM 選項、程式參數）
-    build.js    Maven classpath 快取、javac 增量編譯
+    build.js    javac 增量編譯（不執行 mvn）
+    maven.js    Maven 相依套件同步（mvn dependency:build-classpath 與快取）
     javacd.js   常駐 javac（每個 JDK 一個 JavacServer 程序）、預先暖機
     JavacServer.java  常駐 javac 的 Java 端（第一次使用時用專案的 JDK 編譯）
     run.js      執行 main 與 JUnit、偵錯啟動、附加、主控台

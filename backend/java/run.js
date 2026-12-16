@@ -4,7 +4,9 @@
  *   - 執行／偵錯 main：先編譯有改的檔案，再用專案指定的 JDK 執行；
  *   - 執行／偵錯 JUnit（類別或單一方法）：用 vendor 的 JUnit Platform Console Launcher（支援 JUnit 5，
  *     專案有 junit 4 時也跑 JUnit 4），讀 XML 報表得到每個測試的結果；
- *   - 附加偵錯器到執行中的程式（例如 devloop 啟動的 Spring Boot，127.0.0.1:5005），程式重新啟動後自動重新附加。
+ *   - 附加偵錯器到執行中的程式（例如 devloop 啟動的 Spring Boot，127.0.0.1:5005），程式重新啟動後自動重新附加；
+ *   - Maven 相依套件同步（mvn）是獨立的工作（kind: maven）：有自己的分頁、輸出與停止，同一個模組同時只跑一個。
+ *     執行週期只做 javac＋java；存好的 classpath 不能用（第一次、pom.xml 改過）時才等同步工作完成。
  * classpath 用 CLASSPATH 環境變數傳（JDK 8 的 java 不支援 @argfile，Windows 命令列也有長度限制）。
  */
 const fs = require('fs');
@@ -14,7 +16,8 @@ const { spawn } = require('child_process');
 const { EventEmitter } = require('events');
 const { Jdwp } = require('./jdwp');
 const { Debugger } = require('./debugger');
-const { build } = require('./build');
+const { build, layout } = require('./build');
+const maven = require('./maven');
 const { exe } = require('./jdks');
 const props = require('./props');
 
@@ -82,6 +85,16 @@ function fastStartOpts(vmOpts, cfg) {
 const decodeXml = (s) => String(s).replace(/&(lt|gt|amp|quot|apos|#(\d+)|#x([0-9a-f]+));/gi, (_, e, d, h) => (
   d ? String.fromCodePoint(Number(d)) : h ? String.fromCodePoint(parseInt(h, 16)) : { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" }[e.toLowerCase()]));
 
+/** 結束執行的程序；Maven 同步在自己的程序群組（mvn 殼層指令稿的子程序），整組結束 */
+function kill(run) {
+  const { child } = run;
+  if (process.platform === 'win32') { spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }); return; }
+  if (run.info.kind === 'maven') {
+    try { process.kill(-child.pid, 'SIGKILL'); return; } catch { /* 不是群組領導者時改成只結束它自己 */ }
+  }
+  child.kill('SIGKILL');
+}
+
 class JavaRunner extends EventEmitter {
   /**
    * 事件：output { runId, stream, text }、run { runId, ...狀態 }、debug { runId, type, ... }、tests { runId, results }
@@ -94,6 +107,7 @@ class JavaRunner extends EventEmitter {
     this.runs = new Map();
     this.nextId = 1;
     this.breakpoints = new Map(); // file → [line]
+    this.mavenJobs = new Map(); // 模組資料夾 → { run, promise }
   }
 
   out(runId, text, stream = 'out') { this.emit('output', { runId, stream, text }); }
@@ -154,7 +168,10 @@ class JavaRunner extends EventEmitter {
     const jdk = await this.resolveJdk(o.root);
     if (!jdk) throw new Error('找不到 JDK：請在「Java 環境」指定這個專案的 JDK');
     this.state(run, { jdk: jdk.version });
-    const b = await build({ projectRoot: o.root, file: o.file, jdk, tests: o.kind === 'test', rebuild: !!o.rebuild, testLibs: [JUNIT_JAR], log });
+    const lay = layout(o.root, o.file);
+    const deps = lay.kind === 'maven' ? await this.mavenDeps(run, lay, jdk, { refresh: !!o.rebuild }) : null;
+    if (run.info.state === 'exited') return; // 等 Maven 同步時按了停止
+    const b = await build({ projectRoot: o.root, file: o.file, jdk, tests: o.kind === 'test', rebuild: !!o.rebuild, deps, testLibs: [JUNIT_JAR], log });
     if (run.info.state === 'exited') return; // 編譯中按了停止
     const cfg = props.load(o.root);
     const vmOpts = props.splitArgs(o.kind === 'test' ? (cfg.testVmOptions || cfg.vmOptions) : cfg.vmOptions);
@@ -207,6 +224,75 @@ class JavaRunner extends EventEmitter {
       const vm = await Promise.race([listener.accept, new Promise((_, rej) => child.once('close', () => rej(new Error('程式在偵錯器連線前就結束了'))))]);
       await this.debugSession(run, vm, b.sourceRoots, { launched: true });
     }
+  }
+
+  /**
+   * 執行需要的 Maven 相依套件：存好的 classpath 能用就直接用（不跑 mvn）；
+   * 不能用（或 refresh）時，等這個模組的同步工作完成（沒有進行中的就啟動一個）。
+   */
+  async mavenDeps(run, lay, jdk, { refresh = false } = {}) {
+    const log = (line) => this.out(run.info.runId, `${line}\n`, 'info');
+    const st = maven.status(lay);
+    if (st.ready && !refresh) return st.deps;
+    const pending = this.mavenJobs.get(lay.root);
+    const job = pending || this.mavenJob(run.info.root, lay, jdk, refresh && st.ready ? '重新取得相依套件' : st.reason);
+    log(`▶ ${pending ? '等待進行中的' : '啟動'}「${job.run.info.title}」（${job.reason}；mvn 的輸出在那個分頁）`);
+    this.state(run, { state: 'waiting' });
+    try {
+      const deps = await job.promise;
+      log('  相依套件已就緒，繼續編譯');
+      return deps;
+    } catch (e) {
+      if (run.info.state === 'exited') return null;
+      throw new Error(`Maven 相依套件同步${job.run.stopRequested ? '已停止' : '失敗'}（訊息在「${job.run.info.title}」分頁），沒有執行`);
+    } finally {
+      if (run.info.state === 'waiting') this.state(run, { state: 'building' });
+    }
+  }
+
+  /** 啟動（或沿用進行中的）Maven 相依套件同步工作：一次獨立的執行，kind: maven */
+  mavenJob(root, lay, jdk, reason = '') {
+    const key = lay.root;
+    const cur = this.mavenJobs.get(key);
+    if (cur) return cur;
+    const rel = path.relative(root, lay.root).split(path.sep).join('/');
+    const run = this.newRun({ kind: 'maven', title: `Maven 相依套件${rel ? ` · ${rel}` : ''}`, root, module: lay.root, file: lay.pom, jdk: jdk.version });
+    this.state(run, { state: 'running' });
+    const { runId } = run.info;
+    const log = (line, stream) => this.out(runId, `${line}\n`, stream === 'info' ? 'info' : stream);
+    if (reason) log(`▶ ${reason}`, 'info');
+    const t0 = Date.now();
+    const job = { run, reason: reason || '重新取得相依套件' };
+    job.promise = maven.sync(lay, jdk, { log, onSpawn: (c) => { run.child = c; if (run.stopRequested) kill(run); }, stopped: () => !!run.stopRequested })
+      .then((deps) => {
+        log(`\n✔ 取得 ${deps.length} 個相依套件（${Date.now() - t0} ms），之後執行只用 javac 編譯，pom.xml 改了才需要重新同步`, 'info');
+        this.state(run, { state: 'exited', exitCode: 0, endedAt: Date.now() });
+        return deps;
+      }, (e) => {
+        this.out(runId, `✖ ${e.message}\n`, 'err');
+        this.state(run, run.stopRequested ? { state: 'exited', exitCode: null, endedAt: Date.now() } : { state: 'failed', error: e.message, endedAt: Date.now() });
+        throw e;
+      })
+      .finally(() => { run.child = null; this.mavenJobs.delete(key); });
+    job.promise.catch(() => {}); // 沒有執行在等的時候（手動同步）不算未處理的錯誤
+    this.mavenJobs.set(key, job);
+    return job;
+  }
+
+  /**
+   * 手動同步 Maven 相依套件（不執行程式）。
+   * @param {object} o
+   * @param {string} o.root 專案根目錄
+   * @param {string} [o.file] 決定模組的檔案（預設是專案的 pom.xml）
+   */
+  async syncMaven({ root, file }) {
+    const lay = layout(root, file || path.join(root, 'pom.xml'));
+    if (lay.kind !== 'maven') throw new Error('這不是 Maven 專案（找不到 pom.xml）');
+    const pending = this.mavenJobs.get(lay.root);
+    if (pending) return { ...pending.run.info };
+    const jdk = await this.resolveJdk(root);
+    if (!jdk) throw new Error('找不到 JDK：請在「Java 環境」指定這個專案的 JDK');
+    return { ...this.mavenJob(root, lay, jdk, '重新取得相依套件').run.info };
   }
 
   /** 附加到執行中的程式；reattach：中斷後每秒重試（devloop 重新啟動應用程式時） */
@@ -294,14 +380,13 @@ class JavaRunner extends EventEmitter {
   /** 停止：結束程式（附加的程式只中斷連線） */
   async stop(runId) {
     const run = this.get(runId);
+    if (run.info.state === 'waiting' && run.info.kind !== 'attach') this.out(run.info.runId, '■ 已停止（Maven 相依套件同步不受影響，在自己的分頁繼續）\n', 'info');
     run.reattach = false;
+    run.stopRequested = true;
     if (run.dbg) await run.dbg.stop().catch(() => {});
-    if (run.child && run.child.exitCode === null) {
-      if (process.platform === 'win32') spawn('taskkill', ['/pid', String(run.child.pid), '/T', '/F'], { windowsHide: true });
-      else run.child.kill('SIGKILL');
-    }
+    if (run.child && run.child.exitCode === null) kill(run);
     if (run.info.state !== 'exited' && !run.child) this.state(run, { state: 'exited', endedAt: Date.now() });
-    if (run.info.state === 'building') this.state(run, { state: 'exited', endedAt: Date.now() });
+    if (['building', 'waiting'].includes(run.info.state) && run.info.kind !== 'maven') this.state(run, { state: 'exited', endedAt: Date.now() });
     return true;
   }
 
@@ -322,7 +407,7 @@ class JavaRunner extends EventEmitter {
     for (const r of this.runs.values()) {
       r.reattach = false;
       if (r.dbg) r.dbg.stop().catch(() => {});
-      if (r.child && r.child.exitCode === null) r.child.kill('SIGKILL');
+      if (r.child && r.child.exitCode === null) kill(r);
     }
     this.runs.clear();
   }

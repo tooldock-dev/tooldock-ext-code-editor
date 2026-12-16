@@ -7,7 +7,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { execFile } = require('child_process');
+const { execFile, execFileSync } = require('child_process');
 
 const WIN = process.platform === 'win32';
 const exe = (home, tool) => path.join(home, 'bin', WIN ? `${tool}.exe` : tool);
@@ -28,7 +28,21 @@ function normalizeHome(p) {
   if (fs.existsSync(path.join(h, 'Contents', 'Home', 'bin'))) h = path.join(h, 'Contents', 'Home');
   // JDK 8 的 jre 子資料夾 → 上一層才有 javac
   if (path.basename(h) === 'jre' && fs.existsSync(exe(path.dirname(h), 'javac'))) h = path.dirname(h);
+  // macOS 的 /usr/bin/java 只是轉接程式：JAVA_HOME=/usr 時它會找自己而卡住（mvn 沒有任何輸出），
+  // 換成 /usr/libexec/java_home 回報的真正 JDK
+  if (process.platform === 'darwin' && h === '/usr') h = macDefaultJdk() || h;
   return h;
+}
+
+let macDefault;
+function macDefaultJdk() {
+  if (macDefault !== undefined) return macDefault;
+  try {
+    const env = { ...process.env };
+    delete env.JAVA_HOME;
+    macDefault = execFileSync('/usr/libexec/java_home', [], { encoding: 'utf8', timeout: 5000, env }).trim() || null;
+  } catch { macDefault = null; }
+  return macDefault;
 }
 
 function readRelease(home) {

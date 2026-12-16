@@ -18,7 +18,8 @@ const path = require('path');
 const jdks = require('../backend/java/jdks');
 const props = require('../backend/java/props');
 const javacd = require('../backend/java/javacd');
-const { build } = require('../backend/java/build');
+const javaBuild = require('../backend/java/build');
+const maven = require('../backend/java/maven');
 const { JavaRunner } = require('../backend/java/run');
 
 const args = process.argv.slice(2);
@@ -88,6 +89,10 @@ function runOnce(runner, root, file, debug) {
   out('- 時間都是從編輯器收到「執行／偵錯」開始算（含檢查要不要編譯），到應用程式印出 READY（Spring 啟動完成）或停在中斷點。');
   out();
   // 第一次：取得 Maven classpath（兩種設定共用，不列入比較）
+  const lay = javaBuild.layout(root, main);
+  const st = maven.status(lay);
+  const deps = st.ready ? st.deps : await maven.sync(lay, jdk, { log: quiet });
+  const build = (o) => javaBuild.build({ ...o, deps });
   await build({ projectRoot: root, file: main, jdk, log: quiet });
 
   const results = {};

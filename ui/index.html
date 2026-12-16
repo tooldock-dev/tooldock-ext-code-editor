@@ -222,6 +222,7 @@
       <label>工作資料夾（相對於專案，空白時用模組資料夾） <input id="je-workDir" spellcheck="false" autocomplete="off"></label>
       <label class="inline" title="執行、偵錯、測試時加上 -XX:TieredStopAtLevel=1 -XX:+UseSerialGC（VM 選項已指定 JIT 或 GC 時不加）。要量效能或長時間執行時關閉。"><input type="checkbox" id="jeFastStart" checked> 啟動加速（只用 C1 編譯器、Serial GC，Spring Boot 啟動約快 15～30%）</label>
       <div id="jeWhere" class="je-hint"></div>
+      <div class="je-row"><button type="button" class="secondary sm" id="jeMvn" hidden>📦 同步 Maven 相依套件</button></div>
       <fieldset>
         <legend>附加偵錯器到執行中的程式</legend>
         <div class="je-row">

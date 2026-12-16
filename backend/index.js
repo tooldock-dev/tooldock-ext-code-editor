@@ -17,8 +17,10 @@ const P = require('./project');
 const preview = require('./preview');
 const jdks = require('./java/jdks');
 const javaProps = require('./java/props');
+const javaPom = require('./java/pom');
 const { JavaRunner, JUNIT_JAR } = require('./java/run');
 const javaBuild = require('./java/build');
+const javaMaven = require('./java/maven');
 const javacd = require('./java/javacd');
 
 let ctx = null;
@@ -154,10 +156,10 @@ async function projectJdk(root) {
 function javaSourceRoots(root) {
   const out = [];
   const visit = (dir, depth) => {
-    for (const sub of ['src/main/java', 'src/test/java']) {
-      const d = path.join(dir, ...sub.split('/'));
-      if (fs.existsSync(d)) out.push(d);
-    }
+    // Maven 模組：照 pom.xml 的 sourceDirectory 等設定（可能在模組外面）
+    const lay = fs.existsSync(path.join(dir, 'pom.xml')) ? javaPom.sourceLayout(dir) : null;
+    const dirs = lay ? [...lay.sources, ...lay.testSources] : ['src/main/java', 'src/test/java'].map((sub) => path.join(dir, ...sub.split('/')));
+    for (const d of dirs) if (fs.existsSync(d) && !out.includes(d)) out.push(d);
     if (depth >= 3) return;
     let list = [];
     try { list = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
@@ -209,11 +211,11 @@ function precompileSoon(root, file) {
   let lay;
   try { lay = javaBuild.layout(root, file); } catch { return; }
   if (!fs.existsSync(path.join(lay.work, 'build.stamp'))) return;
+  let deps = null;
   if (lay.kind === 'maven') {
-    try {
-      const sha = crypto.createHash('sha256').update(fs.readFileSync(lay.pom)).digest('hex');
-      if (fs.readFileSync(path.join(lay.work, 'test.cp.sha'), 'utf8').trim() !== sha) return;
-    } catch { return; }
+    const st = javaMaven.status(lay); // 只用已同步的相依套件，不在背景執行 mvn
+    if (!st.ready) return;
+    deps = st.deps;
   }
   clearTimeout(precompile.timers.get(lay.root));
   const t = setTimeout(async () => {
@@ -222,7 +224,7 @@ function precompileSoon(root, file) {
       const jdk = await projectJdk(root);
       if (!jdk || !jdk.javac) return;
       const tests = lay.testSources.some((d) => file.startsWith(d + path.sep));
-      const r = await javaBuild.build({ projectRoot: root, file, jdk, tests, testLibs: [JUNIT_JAR] });
+      const r = await javaBuild.build({ projectRoot: root, file, jdk, tests, deps, testLibs: [JUNIT_JAR] });
       if (r.compiled) ctx.ui.emit('javaPrecompiled', { file, compiled: r.compiled });
     } catch { /* 按下執行時再顯示錯誤 */ }
   }, 400);
@@ -372,6 +374,12 @@ exports.activate = (context) => {
     const p0 = Number(port) || 5005;
     if (p0 < 1 || p0 > 65535) throw new Error('連接埠不正確');
     return runner.attach({ root, host: h0, port: p0, reattach: reattach !== false, sourceRoots: javaSourceRoots(root) });
+  });
+  h('javaMavenSync', ({ id, file }) => {
+    const root = project(id).root;
+    const f = file ? path.resolve(String(file)) : '';
+    if (f && !javaPom.inside(root, f)) throw new Error('檔案不在專案裡');
+    return runner.syncMaven({ root, file: f });
   });
   h('javaStop', (runId) => runner.stop(runId));
   h('javaInput', ({ runId, text }) => runner.input(runId, String(text)));

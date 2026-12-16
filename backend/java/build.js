@@ -3,24 +3,23 @@
  * 執行前的編譯：只編譯有改過的 .java（和 .class 比修改時間），複製有改過的資源檔。
  *
  * Maven 專案（檔案往上找得到 pom.xml）：
- *   - 相依套件的 classpath（test 範圍，含 provided）第一次用 mvn dependency:build-classpath 取得，
- *     存在 .devloop/run/test.cp，pom.xml 改了才重新取得；
+ *   - 相依套件的 classpath 由呼叫的一方傳進來（deps）：這裡不執行 mvn，取得與快取在 maven.js，
+ *     由獨立的「Maven 相依套件同步」工作負責；
  *   - 原始碼 src/main/java、src/test/java，輸出 target/classes、target/test-classes（和 mvn 相同）。
  * 一般專案：原始碼資料夾由 package 宣告推算（或 src/main/java、src、專案根目錄），
  *   lib/、libs/ 裡的 jar 當作相依套件，輸出到 .devloop/run/classes。
- * 用專案指定的 JDK 的 javac 編譯，mvn 也用同一個 JDK（JAVA_HOME）。
+ * 用專案指定的 JDK 的 javac 編譯。
  * javac 優先交給常駐的編譯服務（javacd.js，省掉每次 JVM 與 javac 的啟動），不能用時才另開 javac 程序。
  * 同一個模組的編譯依序進行（存檔時的背景編譯與按下執行時的編譯不會同時寫入輸出資料夾）。
  */
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { exe, feature } = require('./jdks');
 const props = require('./props');
+const pomFile = require('./pom');
 const javacd = require('./javacd');
 
-const WIN = process.platform === 'win32';
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'target', 'build', 'out', '.devloop', '.idea', '.gradle', 'bin']);
 
 /** 從檔案往上（不超過專案根目錄）找 pom.xml */
@@ -88,14 +87,36 @@ function pomSettings(pom) {
  * 專案（或模組）的編譯配置。
  * @returns {{ kind, root, sources, testSources, resources, testResources, out, testOut, work, pom? }}
  */
+/**
+ * 檔案屬於哪個 Maven 模組：往上找到的 pom.xml；檔案不在它的原始碼資料夾裡時（例如最上層的彙總 pom，
+ * 或子模組用 sourceDirectory 指到別處），改找同一個多模組專案裡原始碼資料夾包含這個檔案的模組
+ */
+function mavenModuleOf(projectRoot, file) {
+  const near = findModule(projectRoot, file);
+  if (!near) return null;
+  const f = path.resolve(file);
+  const roots = (l) => (l ? [...l.sources, ...l.testSources] : []);
+  const nearLay = pomFile.sourceLayout(near);
+  if (roots(nearLay).some((r) => pomFile.inside(r, f))) return { mod: near, lay: nearLay };
+  let best = null;
+  for (const m of pomFile.allModules(reactorOf(near))) {
+    const l = m === path.resolve(near) ? nearLay : pomFile.sourceLayout(m);
+    for (const r of roots(l)) {
+      if (pomFile.inside(r, f) && (!best || r.length > best.len)) best = { mod: m, lay: l, len: r.length };
+    }
+  }
+  return best || { mod: near, lay: nearLay };
+}
+
 function layout(projectRoot, file) {
-  const mod = findModule(projectRoot, file);
-  if (mod) {
+  const found = mavenModuleOf(projectRoot, file);
+  if (found) {
+    const { mod, lay: src } = found;
     const s = (p) => path.join(mod, ...p.split('/'));
     return {
       kind: 'maven', root: mod, pom: path.join(mod, 'pom.xml'),
-      sources: [s('src/main/java')].filter(isDir), testSources: [s('src/test/java')].filter(isDir),
-      resources: [s('src/main/resources')].filter(isDir), testResources: [s('src/test/resources')].filter(isDir),
+      sources: src.sources.filter(isDir), testSources: src.testSources.filter(isDir),
+      resources: src.resources.filter(isDir), testResources: src.testResources.filter(isDir),
       out: s('target/classes'), testOut: s('target/test-classes'), work: path.join(mod, props.DIR, 'run'),
     };
   }
@@ -120,7 +141,6 @@ function layout(projectRoot, file) {
   };
 }
 
-/** 執行外部程式，輸出逐行交給 onLine */
 /**
  * 每次另開 javac（常駐 javac 不能用時）的 JVM 參數：只跑一次的 javac 用 C1 就夠（啟動到編譯完成快約 15%）；
  * OpenJ9（IBM Semeru）用共用類別快取與 -Xquickstart（第二次起快約一倍）。
@@ -130,12 +150,17 @@ function forkJvmArgs(jdk) {
   return ['-J-XX:TieredStopAtLevel=1', '-J-XX:+UseSerialGC'];
 }
 
-function exec(cmd, args, { cwd, env, onLine, shell } = {}) {
+/**
+ * 執行外部程式，輸出逐行交給 onLine。
+ * detached：在自己的程序群組執行（macOS／Linux），停止時可以連同子程序一起結束
+ */
+function exec(cmd, args, { cwd, env, onLine, shell, onSpawn, detached = false } = {}) {
   return new Promise((resolve, reject) => {
     let child;
     try {
-      child = spawn(cmd, args, { cwd, env, windowsHide: true, shell: !!shell });
+      child = spawn(cmd, args, { cwd, env, windowsHide: true, shell: !!shell, detached: !!detached && process.platform !== 'win32' });
     } catch (e) { reject(e); return; }
+    if (onSpawn) onSpawn(child);
     let all = '';
     const feed = (stream) => {
       let buf = '';
@@ -156,40 +181,15 @@ function exec(cmd, args, { cwd, env, onLine, shell } = {}) {
   });
 }
 
-function mavenCommand(mod) {
-  // 專案的 mvnw 優先
-  for (let d = mod, i = 0; i < 6; i++, d = path.dirname(d)) {
-    const w = path.join(d, WIN ? 'mvnw.cmd' : 'mvnw');
-    if (fs.existsSync(w)) return { cmd: w, shell: WIN };
-    if (path.dirname(d) === d) break;
-  }
-  return { cmd: WIN ? 'mvn.cmd' : 'mvn', shell: WIN };
-}
+const pomModules = pomFile.modules;
 
-const sha = (f) => { try { return crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex'); } catch { return ''; } };
-
-/** Maven 專案的相依套件 classpath（test 範圍）；pom.xml 沒改就用快取 */
-async function mavenClasspath(lay, jdk, log, { refresh = false } = {}) {
-  const cpFile = path.join(lay.work, 'test.cp');
-  const shaFile = path.join(lay.work, 'test.cp.sha');
-  const hash = sha(lay.pom);
-  if (!refresh && fs.existsSync(cpFile)) {
-    try { if (fs.readFileSync(shaFile, 'utf8').trim() === hash) return splitCp(fs.readFileSync(cpFile, 'utf8')); } catch { /* 重新取得 */ }
+/** 多模組專案：往上找把這個模組列在 <modules> 裡的最上層 pom.xml；不是子模組時就是模組自己 */
+function reactorOf(mod) {
+  let top = path.resolve(mod);
+  for (let d = path.dirname(top), i = 0; i < 8 && path.dirname(d) !== d; i++, d = path.dirname(d)) {
+    if (pomModules(d).includes(top)) top = d;
   }
-  fs.mkdirSync(lay.work, { recursive: true });
-  const { cmd, shell } = mavenCommand(lay.root);
-  log(`▶ 取得 Maven 相依套件（第一次或 pom.xml 改過才需要）：${path.basename(cmd)} dependency:build-classpath`, 'info');
-  const env = { ...process.env, JAVA_HOME: jdk.home };
-  const args = ['-B', '-q', 'dependency:build-classpath', '-Dmdep.includeScope=test', `-Dmdep.outputFile=${cpFile}`];
-  let r;
-  try {
-    r = await exec(cmd, args, { cwd: lay.root, env, shell, onLine: (l) => log(l, 'out') });
-  } catch (e) {
-    throw new Error(e.code === 'ENOENT' ? '找不到 mvn：請安裝 Maven 並加入 PATH，或在專案放 mvnw' : e.message);
-  }
-  if (r.code !== 0) throw new Error('mvn 取得相依套件失敗（訊息在上方）');
-  fs.writeFileSync(shaFile, hash);
-  return splitCp(fs.readFileSync(cpFile, 'utf8'));
+  return top;
 }
 
 const splitCp = (s) => String(s).trim().split(path.delimiter).map((x) => x.trim()).filter(Boolean);
@@ -233,6 +233,7 @@ function copyResources(resRoots, out) {
   let n = 0;
   for (const r of resRoots) {
     for (const f of walk(r, '')) {
+      if (f.endsWith('.java')) continue; // 資源資料夾和原始碼資料夾相同時（sourceDirectory 指到同一處），不複製原始碼
       const to = path.join(out, path.relative(r, f));
       if (mtime(f) > mtime(to)) {
         fs.mkdirSync(path.dirname(to), { recursive: true });
@@ -303,7 +304,8 @@ async function javac(jdk, { sources, out, classpath, sourcepath, settings, work,
  * @param {string} o.file 要執行的檔案（決定模組與原始碼資料夾）
  * @param {object} o.jdk jdks.inspect 的結果（需要 javac）
  * @param {boolean} [o.tests] 也編譯測試程式
- * @param {boolean} [o.rebuild] 全部重新編譯、重新取得相依套件
+ * @param {boolean} [o.rebuild] 全部重新編譯
+ * @param {string[]} [o.deps] Maven 專案的相依套件（maven.js 取得的 classpath）；Maven 專案一定要給
  * @param {string[]} [o.testLibs] 編譯測試時額外的 jar（JUnit，放在專案的相依套件之後）
  * @param {(line: string, stream: string) => void} o.log
  */
@@ -318,11 +320,12 @@ async function build(o) {
   try { return await job; } finally { if (locks.get(lay.root) === job) locks.delete(lay.root); }
 }
 
-async function buildNow({ jdk, tests = false, rebuild = false, testLibs = [], log = () => {} }, lay) {
+async function buildNow({ jdk, tests = false, rebuild = false, deps: mavenDeps = null, testLibs = [], log = () => {} }, lay) {
   const settings = lay.pom ? pomSettings(lay.pom) : {};
   fs.mkdirSync(lay.work, { recursive: true });
   props.ensureGitignore(lay.root);
-  const deps = lay.kind === 'maven' ? await mavenClasspath(lay, jdk, log, { refresh: rebuild }) : plainClasspath(lay);
+  if (lay.kind === 'maven' && !mavenDeps) throw new Error('Maven 專案需要先同步相依套件（maven.sync）才能編譯');
+  const deps = lay.kind === 'maven' ? mavenDeps : plainClasspath(lay);
   // 換了 JDK 或編譯設定：之前的 .class 可能是新版 JDK 編的（舊版 JVM 讀不了），全部重新編譯
   const stampFile = path.join(lay.work, 'build.stamp');
   const stamp = [jdk.home, jdk.version, settings.release || '', settings.source || '', settings.encoding || ''].join('|');
@@ -359,4 +362,4 @@ async function buildNow({ jdk, tests = false, rebuild = false, testLibs = [], lo
   return { layout: lay, classpath, deps, diagnostics, compiled, sourceRoots: [...lay.sources, ...lay.testSources] };
 }
 
-module.exports = { build, layout, findModule, sourceRootOf, packageOf, parseDiagnostics, pomSettings, exec, splitCp, staleSources, forkJvmArgs };
+module.exports = { build, reactorOf, layout, findModule, sourceRootOf, packageOf, parseDiagnostics, pomSettings, exec, splitCp, staleSources, forkJvmArgs };
