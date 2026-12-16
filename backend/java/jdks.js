@@ -48,14 +48,14 @@ function javaVersion(home) {
       const text = `${stderr || ''}${stdout || ''}`;
       const v = text.match(/version "([^"]+)"/);
       const vendor = /OpenJDK/i.test(text) ? 'OpenJDK' : /HotSpot/i.test(text) ? 'Oracle' : '';
-      resolve(v ? { version: v[1], vendor } : null);
+      resolve(v ? { version: v[1], vendor, openj9: /OpenJ9/i.test(text) } : null);
     });
   });
 }
 
 const cache = new Map(); // home → { mtime, info }
 
-/** 檢查一個 JDK：回傳 { home, version, feature, vendor, javac }，不是 Java 就回傳 null */
+/** 檢查一個 JDK：回傳 { home, version, feature, vendor, javac, openj9（JVM 是 OpenJ9，例如 IBM Semeru） }，不是 Java 就回傳 null */
 async function inspect(p) {
   const home = normalizeHome(p);
   let st;
@@ -65,13 +65,15 @@ async function inspect(p) {
   const rel = readRelease(home);
   let version = rel && rel.JAVA_VERSION;
   let vendor = (rel && (rel.IMPLEMENTOR || rel.JAVA_VENDOR)) || '';
+  let openj9 = !!rel && /openj9/i.test(`${rel.JVM_VARIANT || ''} ${rel.SOURCE || ''}`);
   if (!version) {
     const v = await javaVersion(home);
     if (!v) return null;
     version = v.version;
     vendor = vendor || v.vendor;
+    openj9 = openj9 || v.openj9;
   }
-  const info = { home, version, feature: feature(version), vendor, javac: fs.existsSync(exe(home, 'javac')) };
+  const info = { home, version, feature: feature(version), vendor, openj9, javac: fs.existsSync(exe(home, 'javac')) };
   cache.set(home, { mtime: st.mtimeMs, info });
   return info;
 }

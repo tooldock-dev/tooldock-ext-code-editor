@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 const jdks = require('../backend/java/jdks');
 const javacd = require('../backend/java/javacd');
-const { parseDiagnostics } = require('../backend/java/build');
+const { parseDiagnostics, forkJvmArgs } = require('../backend/java/build');
 const { fastStartOpts } = require('../backend/java/run');
 
 const { HOMES, have } = require('./jdk-homes');
@@ -82,6 +82,72 @@ test('常駐 javac：程序被結束時丟出 daemon 錯誤（呼叫端改用一
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('常駐 javac 與另開 javac 的 JVM 參數：HotSpot 19 以上用 AppCDS，OpenJ9 用共用類別快取', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'javacd-args-'));
+  try {
+    const noJar = javacd.daemonArgs({ feature: 21, openj9: false }, dir);
+    assert.ok(!noJar.some((a) => a.includes('SharedArchive')), '沒有 jar 時不用 AppCDS');
+    assert.deepStrictEqual(noJar.slice(-3), ['-cp', dir, 'JavacServer']);
+    fs.writeFileSync(path.join(dir, 'javacd.jar'), '');
+    const hs = javacd.daemonArgs({ feature: 21, openj9: false }, dir);
+    assert.ok(hs.includes('-XX:+AutoCreateSharedArchive'));
+    assert.ok(hs.includes(`-XX:SharedArchiveFile=${path.join(dir, 'javacd.jsa')}`));
+    assert.ok(hs.includes('-Xlog:disable') && hs.includes('-Xlog:all=warning:stderr'), 'JVM 的訊息不寫到 stdout');
+    assert.ok(hs.includes('-XX:+UseSerialGC'));
+    assert.ok(!hs.includes('-XX:TieredStopAtLevel=1'), '常駐時保留 C2');
+    assert.deepStrictEqual(hs.slice(-3), ['-cp', path.join(dir, 'javacd.jar'), 'JavacServer']);
+    assert.ok(!javacd.daemonArgs({ feature: 17, openj9: false }, dir).some((a) => a.includes('SharedArchive')), 'JDK 17 沒有 AutoCreateSharedArchive');
+    assert.ok(!javacd.daemonArgs({ feature: 8, openj9: false }, dir).some((a) => a.startsWith('-Xlog')), 'JDK 8 沒有 -Xlog');
+    const j9 = javacd.daemonArgs({ feature: 21, openj9: true }, dir);
+    assert.ok(j9.some((a) => a.startsWith('-Xshareclasses:name=tooldock-javacd,') && a.endsWith(',nonfatal')));
+    assert.ok(j9.includes('-Xquickstart'));
+    assert.ok(!j9.some((a) => a.startsWith('-XX:')), 'OpenJ9 不加 HotSpot 的參數');
+    assert.deepStrictEqual(forkJvmArgs({ openj9: false }), ['-J-XX:TieredStopAtLevel=1', '-J-XX:+UseSerialGC']);
+    assert.deepStrictEqual(forkJvmArgs({ openj9: true }), ['-J-Xshareclasses:name=tooldock-javac,nonfatal', '-J-Xquickstart']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+for (const v of [21, 8]) {
+  test(`常駐 javac 的啟動加速（JDK ${v}）：結束後留下封存檔或類別快取，再啟動照常編譯；另開 javac 加上參數也能編譯`, { skip: !have(v) }, async () => {
+    const jdk = await jdks.inspect(HOMES[v]);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'javacd-cds-'));
+    const data = fs.mkdtempSync(path.join(os.tmpdir(), 'javacd-cds-data-'));
+    javacd.configure({ dir: data, disabled: false });
+    try {
+      write(path.join(dir, 'A.java'), 'public class A { java.util.List<String> x = new java.util.ArrayList<>(); }');
+      const f = path.join(dir, 'args');
+      fs.writeFileSync(f, ['-d', dir, path.join(dir, 'A.java')].map(argLine).join('\n'));
+      assert.strictEqual((await javacd.compile(jdk, f)).code, 0);
+      const child = javacd._daemons.get(jdk.home).child;
+      // 閒置的常駐 javac 不讓 Node 保持存活：等它結束時自己保持事件迴圈
+      const keep = setInterval(() => {}, 1000);
+      const exited = new Promise((r) => child.once('exit', r));
+      javacd.stopAll();
+      await exited;
+      clearInterval(keep);
+      const files = [];
+      const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else files.push(p); } };
+      walk(data);
+      if (jdk.openj9) assert.ok(files.some((p) => p.includes('j9cache')), `OpenJ9 的共用類別快取：${files.join(', ')}`);
+      else if (jdk.feature >= 19) assert.ok(files.some((p) => p.endsWith('javacd.jsa')), `AppCDS 封存檔：${files.join(', ')}`);
+      fs.rmSync(path.join(dir, 'A.class'), { force: true });
+      assert.strictEqual((await javacd.compile(jdk, f)).code, 0, '用封存檔／快取再啟動');
+      assert.ok(fs.existsSync(path.join(dir, 'A.class')));
+      // 另開 javac
+      fs.rmSync(path.join(dir, 'A.class'), { force: true });
+      const { execFileSync } = require('child_process');
+      execFileSync(jdks.exe(jdk.home, 'javac'), [...forkJvmArgs(jdk), `@${f}`], { stdio: 'pipe' });
+      assert.ok(fs.existsSync(path.join(dir, 'A.class')), '另開 javac');
+    } finally {
+      javacd.stopAll();
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(data, { recursive: true, force: true });
+    }
+  });
+}
 
 test('啟動加速參數：預設加上 C1 與 Serial GC，使用者指定時不加，可以關閉', () => {
   assert.deepStrictEqual(fastStartOpts([], {}), ['-XX:TieredStopAtLevel=1', '-XX:+UseSerialGC']);

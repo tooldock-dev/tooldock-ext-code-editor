@@ -192,7 +192,7 @@ Linux 雲端環境沒有 VS Code，下面 Linux 的「之前」是這個編輯�
 | 存檔時背景預先編譯 | 按 ▶ 時的編譯（只剩檢查修改時間） | 只對已經執行過的模組、Maven 快取有效時；不會在背景執行 mvn；同一個模組的編譯依序進行 |
 | 啟動加速參數 | Spring Boot 啟動約 15～25% | `-XX:TieredStopAtLevel=1 -XX:+UseSerialGC`；使用者指定 JIT／GC 時不加；Java 環境可以關閉（要量效能、長時間執行時） |
 
-試過但不採用：**AppCDS**（`-XX:+AutoCreateSharedArchive -XX:SharedArchiveFile=…`，JDK 19 以上）。classpath 有類別資料夾（`target/classes`）時不會建立封存檔、只在主控台印出警告；和偵錯用的 jdwp 代理一起使用時 JVM 直接無法啟動（`CDS dumping does not support native JVMTI agent`）。
+執行應用程式時試過但不採用：**AppCDS**（`-XX:+AutoCreateSharedArchive -XX:SharedArchiveFile=…`，JDK 19 以上；常駐 javac 有採用，見「編譯速度」）。classpath 有類別資料夾（`target/classes`）時不會建立封存檔、只在主控台印出警告；和偵錯用的 jdwp 代理一起使用時 JVM 直接無法啟動（`CDS dumping does not support native JVMTI agent`）。
 
 手動量測 JVM 參數（同一個 Spring Boot 專案，直接執行 `java`，各 5 次，毫秒）：
 
@@ -319,6 +319,78 @@ Linux 雲端環境沒有 VS Code，下面 Linux 的「之前」是這個編輯�
 - 真正換得到的是精確的參考與重新命名、自動完成、即時錯誤，以及偵錯的求值、條件中斷點、熱替換。
 - **可以考慮的折衷**：jdt.ls 當成選用功能，只在使用者要「精確尋找參考、重新命名、自動完成」時才在背景啟動；執行、偵錯和編譯仍然走目前的路徑，不必等它就緒，也不受 ECJ 影響。代價是使用者要另外有 Java 21 以上的執行環境（或下載內建 JRE），第一次使用精確功能時要等匯入完成。
 
+## 編譯速度：有沒有比 javac 更快的方式
+
+`node scripts/bench-compile.js --jdk <JDK> [--vendors <JDK>,<JDK>…] [--ecj <ecj.jar>]`：同一個 Spring Boot 專案（71 個類別），直接在一個 JVM 裡用 `javax.tools`（或 ECJ）反覆編譯。javac 的時間不含編輯器與通訊，量的是編譯器本身與 JVM 參數的差別。
+
+- **冷**：從啟動 java 到第一次完整編譯完成。每次另開 javac、常駐 javac 的第一次編譯都屬於這種。
+- **暖**：同一個 JVM 之後的編譯，也就是常駐 javac。
+- **改 1 個檔**：重新編譯改的檔與用到它的 2 個檔，輸出資料夾放在 classpath。
+- 機器：darwin arm64、10 核。每個設定開 3 個 JVM，每個 JVM 完整編譯 8 次、改檔編譯 15 次，取中位數。
+
+### 同一個 JDK（OpenJDK 24.0.2，HotSpot）
+
+| 設定 | 冷：啟動到第一次編譯完成 | 完整編譯（暖） | 改 1 個檔（暖） |
+|---|---|---|---|
+| javac：目前的參數 | 872 ms | 154 ms | 37 ms |
+| javac：`-proc:none`（不找 annotation processor） | 806 ms | 170 ms | 38 ms |
+| javac：`-proc:none`、不加 `-sourcepath` | 825 ms | 156 ms | 34 ms |
+| ECJ 3.47（Eclipse 編譯器，jdt.ls 用的） | 852 ms | 124 ms | 62 ms |
+| javac＋G1（JVM 預設 GC） | 849 ms | 172 ms | 28 ms |
+| javac＋`-XX:TieredStopAtLevel=1`（只用 C1） | 677 ms | 142 ms | 40 ms |
+| javac＋AppCDS（javac 的類別存成封存檔） | 701 ms | 159 ms | 36 ms |
+| javac＋C1＋AppCDS | 593 ms | 128 ms | 38 ms |
+| ECJ＋AppCDS | 783 ms | 141 ms | 63 ms |
+
+跑久一點（每個 JVM 完整編譯 20 次、改檔 60 次）：G1 是 882 / 117 / 22 ms，只用 C1 是 699 / 126 / 40 ms，AppCDS 是 731 / 126 / 30 ms。C2 編好熱點之後，改檔編譯 G1／C2 最快，只用 C1 則一直停在 40 ms 左右。
+
+### 不同廠牌的 JDK（javac，`-proc:none`）
+
+| JDK | 冷：啟動到第一次編譯完成 | 完整編譯（暖） | 改 1 個檔（暖） |
+|---|---|---|---|
+| OpenJDK 24.0.2（HotSpot） | 867 ms | 159 ms | 36 ms |
+| OpenJDK 22.0.1（HotSpot） | 957 ms | 192 ms | 56 ms |
+| IBM Semeru 21.0.6（OpenJ9） | 1836 ms | 219 ms | 39 ms |
+| IBM Semeru 21.0.6（OpenJ9）＋`-Xshareclasses -Xquickstart` | 953 ms | 149 ms | 40 ms |
+| OpenJDK 18.0.2（HotSpot） | 793 ms | 211 ms | 53 ms |
+| Oracle JDK 18.0.2（HotSpot） | 893 ms | 185 ms | 51 ms |
+| Azul Zulu 18.0.2（HotSpot） | 764 ms | 175 ms | 50 ms |
+
+JDK 11、15 不能編譯 Spring Boot 3（需要 17 以上），所以沒有列出。
+
+### 結論
+
+- **常駐 javac 暖機後，沒有明顯更快的編譯器**。改 1 個檔只要 30～40 ms，換什麼都只差幾 ms。
+- **ECJ**：完整編譯（暖）快約 20%，但改檔時反而慢（62 ms 對 37 ms）。它的錯誤訊息、警告與部分泛型推斷也和 Maven 用的 javac 不同，可能這裡能過、`mvn` 卻失敗，所以不採用。
+- **換廠牌**：差別都在誤差和版本差異之內，同為 HotSpot 時越新的版本越快。OpenJ9 冷啟動慢一倍，但加上 `-Xshareclasses -Xquickstart` 就和 HotSpot 差不多。不需要要求使用者換 JDK。
+- **`-proc:none`**：冷啟動快約 70 ms，但專案有用 Lombok 等 annotation processor 時會編譯失敗，所以不採用。
+- **真正能省的是冷啟動**，也就是 JVM 與 javac 本身的載入：
+  - 每次另開的 javac 只用一次，用 C1 最划算，快約 20%。
+  - 常駐 javac 要跑很久，保留 C2（改檔 22～30 ms，只用 C1 則是 40 ms），冷啟動改用 AppCDS 補，快約 15%。
+
+### 採用
+
+| 情況 | JVM 參數 | 說明 |
+|---|---|---|
+| 常駐 javac（HotSpot，JDK 19 以上） | `-XX:+AutoCreateSharedArchive -XX:SharedArchiveFile=…/javacd.jsa` | JavacServer 打包成 `javacd.jar`（AppCDS 的 classpath 只能有 jar）。封存檔在 JVM 正常結束時寫入，所以停止時先關閉 stdin，3 秒後才強制結束。JDK 8～18 不加 |
+| 常駐 javac（HotSpot） | `-XX:+UseSerialGC -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=30` | 閒置時把 heap 還給系統 |
+| 常駐 javac（OpenJ9） | `-Xshareclasses:name=tooldock-javacd,cacheDir=…/j9cache,nonfatal -Xquickstart` | 從 release 檔的 `JVM_VARIANT` 判斷是不是 OpenJ9 |
+| 每次另開的 javac（HotSpot） | `-J-XX:TieredStopAtLevel=1 -J-XX:+UseSerialGC` | 常駐 javac 不能用時的備援 |
+| 每次另開的 javac（OpenJ9） | `-J-Xshareclasses:name=tooldock-javac,nonfatal -J-Xquickstart` | |
+
+常駐 javac 的資料夾名稱加上內容版本：舊版留下的資料夾沒有 `javacd.jar`，不會被沿用。
+
+實際建置流程（`bench-java.js --jdk <OpenJDK 24.0.2> --runs 5`，用編輯器的 `build()`；之前是上一節 macOS 的數字）：
+
+| 項目 | 之前 | 之後 |
+|---|---|---|
+| 完整編譯，每次另開 javac | 977 ms | 757 ms |
+| 完整編譯，常駐 javac 第一次 | 864 ms | 725 ms |
+| 改 1 個檔後編譯，常駐 javac 尚未啟動 | 652 ms | 411 ms |
+| 改 1 個檔後編譯（常駐 javac） | 77 ms | 64 ms |
+
+改 1 個檔時，純 javac 是 37 ms，實際流程是 64 ms，其餘是檢查修改時間、找出用到它的類別、通訊與寫 argfile。
+
 ## 限制
 
 - 不分析型別：同名的方法都會被列出（有分組）；透過介面、反射、lambda 變數、框架（例如 Spring 的事件、`@Scheduled`）呼叫的找不到。
@@ -332,6 +404,6 @@ Linux 雲端環境沒有 VS Code，下面 Linux 的「之前」是這個編輯�
 
 - `test/features.test.js`：worker 平行處理與主執行緒的結果完全相同（Big5、UTF-16、CRLF 位置、二進位、擷取群組、20000 筆上限、逐步回報）、新搜尋取消 worker 裡的舊搜尋。
 - `test/code-nav.test.js`：沿用索引的檔案清單（範圍不同時不沿用、新增與刪除的檔案）；字詞袋與篩選的邊界、篩選不漏掉結果（窮舉組合）、`blankCode`、大綱（Java、Python、JS）、呼叫點與分組、模糊比對、後端找呼叫者（含子類別判斷）、符號搜尋、類別成員、搜尋有無索引結果相同、修改後立刻搜尋。
-- `test/javacd.test.js`（JDK 8 與 21）：常駐 javac 編譯、錯誤格式可解析（含中文）、classpath 改變、含空白的路徑、參數錯誤不會結束程序、程序被結束後重新啟動與停用時的錯誤、啟動加速參數。
+- `test/javacd.test.js`（JDK 8 與 21）：常駐 javac 編譯、錯誤格式可解析（含中文）、classpath 改變、含空白的路徑、參數錯誤不會結束程序、程序被結束後重新啟動與停用時的錯誤、啟動加速參數；常駐 javac 結束後寫出 AppCDS 封存檔（HotSpot 19 以上）或 OpenJ9 共享類別快取，再啟動時沿用，另開 javac 的參數也能編譯。
 - 原有的 `test/java-run.test.js`、`test/jdwp.test.js` 現在經過常駐 javac 執行（JDK 8 與 21 都通過）。
 - 畫面以 Playwright 在 spring-framework 上實際操作：`⌥⇧H` 呼叫階層與展開、`⌘T` 符號搜尋與開啟、`⇧⌘O` 大綱、跨檔案搜尋，沒有 JS 錯誤。

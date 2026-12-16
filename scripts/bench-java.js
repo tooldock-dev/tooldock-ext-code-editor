@@ -24,6 +24,7 @@ const { JavaRunner } = require('../backend/java/run');
 const args = process.argv.slice(2);
 const opt = (k, d) => { const i = args.indexOf(`--${k}`); return i >= 0 ? args[i + 1] : d; };
 const RUNS = Number(opt('runs', 5));
+const TIMEOUT_MS = 120000; // 一次執行／偵錯的上限
 const JDK_HOME = opt('jdk', '/usr/lib/jvm/java-21-openjdk-amd64');
 const OUT = opt('out', null);
 const { makeProject, CLASSES } = require('./bench-java-project');
@@ -58,7 +59,13 @@ function runOnce(runner, root, file, debug) {
       runner.debug(runId, 'resume').catch(reject);
     };
     const onRun = (e) => { if (e.runId === runId && (e.state === 'failed' || (e.state === 'exited' && !/READY/.test(text)))) { cleanup(); reject(new Error(`${e.error || '程式結束'}\n${text.slice(-3000)}`)); } };
-    const cleanup = () => { runner.off('output', onOut); runner.off('debug', onDbg); runner.off('run', onRun); };
+    // 卡住時（例如 JVM 一直等不到偵錯器連線）不要無限等下去
+    const timer = setTimeout(() => {
+      cleanup();
+      if (runId !== null) runner.stop(runId).catch(() => {});
+      reject(new Error(`${debug ? '偵錯' : '執行'}超過 ${TIMEOUT_MS / 1000} 秒沒有完成\n${text.slice(-3000)}`));
+    }, TIMEOUT_MS);
+    const cleanup = () => { clearTimeout(timer); runner.off('output', onOut); runner.off('debug', onDbg); runner.off('run', onRun); };
     runner.on('output', onOut);
     runner.on('debug', onDbg);
     runner.on('run', onRun);

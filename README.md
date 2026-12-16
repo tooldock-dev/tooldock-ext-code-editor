@@ -127,7 +127,7 @@ ToolDock 1.4.0 以上可以從擴充商店安裝。ToolDock 1.8.x 曾經內建�
   - 已暫存：HEAD ↔ 暫存區；變更：暫存區 ↔ 工作目錄；未追蹤：整個檔案視為新增；合併衝突：HEAD ↔ 含衝突標記的工作目錄。
 - **Java 執行與偵錯**（Java 檔案）：
   - **▶ 執行／偵錯**：`main` 方法（含 Java 25 的 `void main()`）、JUnit 測試方法（`@Test`、`@ParameterizedTest`…）與測試類別（含 `@Nested`）的行號旁有 ▶，點了選「執行」或「偵錯」。游標所在的目標也可以用快捷鍵執行（見下方表格）。執行前會先儲存修改過的檔案。
-  - **更快的編譯與啟動**：javac 由常駐的編譯服務執行（每個 JDK 一個，閒置 10 分鐘後結束），改一個檔案後的編譯不用再等 JVM 與 javac 啟動；開啟 Java 檔案時就在背景先啟動並暖機，已經執行過的專案存檔時也會在背景先編譯，按下 ▶ 時通常不需要再編譯。執行、偵錯、測試預設加上「啟動加速」（`-XX:TieredStopAtLevel=1 -XX:+UseSerialGC`，VM 選項已指定 JIT 或 GC 時不加），可以在 Java 環境關閉。實測見[設計文件](docs/design/2026-12-16-code-navigation-index.md)。
+  - **更快的編譯與啟動**：javac 由常駐的編譯服務執行（每個 JDK 一個，閒置 10 分鐘後結束），改一個檔案後的編譯不用再等 JVM 與 javac 啟動；常駐服務第一次啟動也用 AppCDS 封存檔（HotSpot JDK 19 以上）或 OpenJ9 的共享類別快取加速；開啟 Java 檔案時就在背景先啟動並暖機，已經執行過的專案存檔時也會在背景先編譯，按下 ▶ 時通常不需要再編譯。執行、偵錯、測試預設加上「啟動加速」（`-XX:TieredStopAtLevel=1 -XX:+UseSerialGC`，VM 選項已指定 JIT 或 GC 時不加），可以在 Java 環境關閉。實測見[設計文件](docs/design/2026-12-16-code-navigation-index.md)。
   - **編譯**：Maven 專案（往上找得到 `pom.xml`）第一次用 `mvn dependency:build-classpath` 取得相依套件（存在 `.devloop/run/test.cp`，`pom.xml` 改了才重新取得），之後只用 javac 編譯改過的檔案與用到它們的檔案，輸出到 `target/classes`、`target/test-classes`；有 `mvnw` 時優先使用。一般專案的原始碼資料夾由 `package` 推算，`lib/`、`libs/` 的 jar 加入 classpath，輸出到 `.devloop/run/`。換了 JDK 會全部重新編譯。編譯錯誤可以點，直接跳到那一行。
   - **JUnit**：用內附的 JUnit Platform Console Launcher 1.11.4 執行（JUnit 5；專案有 JUnit 4 時也能跑），面板的「測試」列出每個測試的通過／失敗／略過、時間與失敗原因，點了跳到測試方法。
   - **中斷點**：點行號放／取消（右鍵有更多選項），編輯時跟著行移動，依專案記住。偵錯中沒有綁定成功的中斷點顯示為空心。
@@ -233,6 +233,7 @@ npm test
 node scripts/bench-index.js <專案資料夾>   # 索引：建立時間、搜尋有無索引、找呼叫者、符號搜尋，系統有 rg 時一併對照（--rg 指定路徑，例如 VS Code 內建的 rg）
 node scripts/bench-java.js                # Java：編譯、執行、偵錯（建立 Spring Boot 測試專案，需要 mvn）
 node scripts/bench-vscode-java.js --jdk <JDK>   # 和 VS Code＋Red Hat Java＋Debugger for Java 比較（直接驅動已安裝擴充的 jdt.ls 與 java-debug）
+node scripts/bench-compile.js --jdk <JDK> [--vendors <JDK>,<JDK>] [--ecj <ecj.jar>]   # 編譯器本身：javac 參數、ECJ、JVM 啟動參數、不同廠牌的 JDK
 ```
 
 ## 開發

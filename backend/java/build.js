@@ -121,6 +121,15 @@ function layout(projectRoot, file) {
 }
 
 /** 執行外部程式，輸出逐行交給 onLine */
+/**
+ * 每次另開 javac（常駐 javac 不能用時）的 JVM 參數：只跑一次的 javac 用 C1 就夠（啟動到編譯完成快約 15%）；
+ * OpenJ9（IBM Semeru）用共用類別快取與 -Xquickstart（第二次起快約一倍）。
+ */
+function forkJvmArgs(jdk) {
+  if (jdk.openj9) return ['-J-Xshareclasses:name=tooldock-javac,nonfatal', '-J-Xquickstart'];
+  return ['-J-XX:TieredStopAtLevel=1', '-J-XX:+UseSerialGC'];
+}
+
 function exec(cmd, args, { cwd, env, onLine, shell } = {}) {
   return new Promise((resolve, reject) => {
     let child;
@@ -274,7 +283,7 @@ async function javac(jdk, { sources, out, classpath, sourcepath, settings, work,
     if (!e.daemon) throw e;
     how = 'javac';
     lines = [];
-    r = await exec(exe(jdk.home, 'javac'), [`@${argfile}`], { cwd: work, onLine: (l) => { lines.push(l); log(l, 'err'); } });
+    r = await exec(exe(jdk.home, 'javac'), [...forkJvmArgs(jdk), `@${argfile}`], { cwd: work, onLine: (l) => { lines.push(l); log(l, 'err'); } });
   }
   const diagnostics = parseDiagnostics(lines.join('\n'));
   if (r.code !== 0) {
@@ -350,4 +359,4 @@ async function buildNow({ jdk, tests = false, rebuild = false, testLibs = [], lo
   return { layout: lay, classpath, deps, diagnostics, compiled, sourceRoots: [...lay.sources, ...lay.testSources] };
 }
 
-module.exports = { build, layout, findModule, sourceRootOf, packageOf, parseDiagnostics, pomSettings, exec, splitCp, staleSources };
+module.exports = { build, layout, findModule, sourceRootOf, packageOf, parseDiagnostics, pomSettings, exec, splitCp, staleSources, forkJvmArgs };
