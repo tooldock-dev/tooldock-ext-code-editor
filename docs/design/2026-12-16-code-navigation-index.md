@@ -180,7 +180,7 @@ VS Code＋Red Hat Java 按下 Run／Debug 前，以下步驟必須完成（架�
 2. jdt.ls 以 ECJ 建置 workspace（存檔時增量編譯，這一步很快）。
 3. Debugger for Java 透過 jdt.ls 解析 main 類別與 classpath，再啟動 JVM（「執行」也走偵錯介面卡）。
 
-本機沒有 VS Code 與擴充市集的連線，**VS Code 的數字沒有在這裡量測**；下面的「之前」是這個編輯器原本的做法。要在自己的電腦上比較，見本節最後的方法。
+Linux 雲端環境沒有 VS Code，下面 Linux 的「之前」是這個編輯器原本的做法；和 VS Code 的比較在 macOS 上量（見本節最後）。
 
 ### 這裡的做法
 
@@ -252,13 +252,37 @@ VS Code＋Red Hat Java 按下 Run／Debug 前，以下步驟必須完成（架�
 - 偵錯到停在中斷點：2.4 秒 → 1.8 秒；改檔後偵錯：2.6 秒 → 1.9 秒。在 Linux 上沒改檔直接偵錯幾乎沒有差別，在 macOS 上快了 1.3 倍。
 - 改 1 個檔後編譯：618 ms → 77 ms（常駐 javac）。
 
-### 在自己的電腦上和 VS Code 比較
+### 和 VS Code 比較（macOS 實測）
 
-同一個專案、同一個 JDK，各做 5 次取中位數：
+`node scripts/bench-vscode-java.js --jdk <OpenJDK 24.0.2> --runs 5 --warm-runs 3`
 
-1. **開啟到可以執行**：關閉編輯器後重新開啟專案，計時到 Run 可以按（VS Code：狀態列的 Java 圖示顯示就緒；這裡：開啟檔案就可以）。
-2. **改一個檔案後執行**：修改一個被其他類別用到的類別、存檔，立刻按 Run，計時到應用程式印出啟動完成。
-3. **偵錯到中斷點**：在啟動完成時會執行的方法放中斷點，按 Debug，計時到停下來。
+不點畫面，而是直接驅動 VS Code 實際使用的元件，照 VS Code 的做法：
+
+- **語言伺服器**：Red Hat Java 1.59.0 的 jdt.ls，用擴充內建的 JRE 25、擴充的預設 vmargs 與啟動參數，並載入 Debugger for Java 0.60.0 的 java-debug 外掛。「開啟到可以執行」算到 jdt.ls 回報 ServiceReady，也就是狀態列的 Java 圖示就緒。
+- **按 F5／Ctrl+F5**：照 Debugger for Java 的順序呼叫 `vscode.java.buildWorkspace` → `resolveClasspath` → `resolveJavaExecutable` → `startDebugSession`，再用 DAP 連到偵錯介面卡啟動 JVM（internalConsole；執行時是 noDebug）。
+- **改檔**：和 VS Code 存檔時一樣送 didChange、didSave 與 didChangeWatchedFiles，然後立刻按 F5。
+- 專案名稱用 `vscode.java.resolveMainClass` 取得，相當於已經有 launch.json，不計時。
+- 測試專案和 bench-java.js 相同，但 pom 的 `java.version` 設成指定 JDK 的版本。否則 jdt.ls 會自己挑一個符合 JavaSE-21 的 JDK（這台會挑到 IBM Semeru 21，執行約慢一倍），兩邊就不是同一個 JVM。
+- 不含 VS Code 畫面本身的處理（延伸主機的訊息往返、偵錯畫面），實際在 VS Code 裡只會更慢。
+- 這個編輯器的數字來自上一節的 bench-java.js（同一台機器、同一個 JDK 24）。「第一次開啟」是另外量的：全新的專案、沒有 `.devloop` 快取，按 ▶ 到 READY，包含第一次執行 mvn 取得 classpath 與完整編譯，3 次取中位數。
+
+機器：darwin arm64、10 核；兩邊都用 OpenJDK 24.0.2（HotSpot）執行應用程式。
+
+| 項目 | VS Code＋Red Hat Java | 這個編輯器 | 比較 |
+|---|---|---|---|
+| 第一次開啟專案到 Spring 啟動完成 | 5739 ms（jdt.ls 匯入專案 3714＋執行 2025） | 3851 ms（含 mvn 取得 classpath 與完整編譯） | 快 1.5× |
+| 重新開啟專案到 Spring 啟動完成 | 4298 ms（jdt.ls 就緒 1885＋執行 2414） | 1586 ms（不需要語言伺服器，開檔就能按 ▶） | 快 2.7× |
+| 執行到 Spring 啟動完成 | 1704 ms | 1480 ms | 快 1.15× |
+| 改 1 個檔、存檔後立刻執行 | 2023 ms（其中等建置 138 ms） | 1765 ms（存檔時已在背景編譯） | 快 1.15× |
+| 偵錯：按下到停在中斷點 | 1852 ms | 1809 ms | 差不多 |
+| 改 1 個檔後偵錯到停在中斷點 | 1947 ms | 1882 ms | 差不多 |
+| 常駐記憶體 | jdt.ls 241 MB（RSS；`-Xmx2G`） | 常駐 javac 約 100 MB（閒置 10 分鐘結束） | |
+
+結論：
+
+- **差別主要在開啟專案的時候**。VS Code 每次開啟都要先等 jdt.ls 啟動並載入專案，第一次還要匯入 Maven 專案。這裡不需要語言伺服器：重新開啟到服務啟動完成快 2.7 倍，第一次開啟快 1.5 倍。
+- **VS Code 已經開著、jdt.ls 就緒之後，執行和偵錯幾乎一樣快**。jdt.ls 存檔時就用 ECJ 增量編譯，按下時只剩不到 0.2 秒的建置。執行快 15%，主要來自啟動加速參數（`-XX:TieredStopAtLevel=1 -XX:+UseSerialGC`；之前不加時是 1901 ms，和 VS Code 相近）。偵錯在誤差範圍內：VS Code 也不加這組參數，但時間幾乎都花在 Spring 在 jdwp 代理下的啟動。
+- jdt.ls 就緒後，還會在背景替相依的 jar 建立搜尋索引（這個專案約 10 秒）。剛開啟就執行時會互相搶 CPU，「重新開啟後的第一次執行」（2414 ms）比平常（1704 ms）慢，就是這個原因。
 
 ## 限制
 

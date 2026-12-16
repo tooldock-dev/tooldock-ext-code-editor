@@ -232,6 +232,7 @@ npm test
 ```bash
 node scripts/bench-index.js <專案資料夾>   # 索引：建立時間、搜尋有無索引、找呼叫者、符號搜尋，系統有 rg 時一併對照（--rg 指定路徑，例如 VS Code 內建的 rg）
 node scripts/bench-java.js                # Java：編譯、執行、偵錯（建立 Spring Boot 測試專案，需要 mvn）
+node scripts/bench-vscode-java.js --jdk <JDK>   # 和 VS Code＋Red Hat Java＋Debugger for Java 比較（直接驅動已安裝擴充的 jdt.ls 與 java-debug）
 ```
 
 ## 開發
