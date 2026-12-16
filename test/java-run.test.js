@@ -13,8 +13,7 @@ const { JavaRunner, parseJUnitXml } = require('../backend/java/run');
 
 const tmp = (p) => fs.mkdtempSync(path.join(os.tmpdir(), p));
 const write = (f, t) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, t); };
-const HOMES = { 21: '/usr/lib/jvm/java-21-openjdk-amd64', 8: '/usr/lib/jvm/java-8-openjdk-amd64' };
-const have = (v) => fs.existsSync(path.join(HOMES[v], 'bin', 'javac'));
+const { HOMES, have } = require('./jdk-homes');
 const hasMvn = (() => { try { execFileSync('mvn', ['-v'], { stdio: 'ignore' }); return true; } catch { return false; } })();
 
 test('專案設定檔：放在 .devloop，保留其他設定與註解，Windows 路徑正確跳脫', () => {

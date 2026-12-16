@@ -143,9 +143,18 @@ test('後端：找呼叫者、符號搜尋、類別成員、搜尋使用索引�
   const b = await search.search(dir, { query: 'getUser' }, scope, null, idx);
   assert.equal(b.searched, 6, '不含 getUser 的 None.java、Mid.java 沒有讀');
   assert.equal(b.pruned, 2);
+  assert.ok(b.fromIndex, '範圍相同時沿用索引的檔案清單');
+  assert.equal((await search.search(dir, { query: 'getUser' }, 'docs', null, idx)).fromIndex, false, '範圍不同時自己走資料夾');
   // 修改後立刻搜尋：索引先更新
   write(dir, 'src/None.java', 'class None { void y() { getUser(9); } }\n');
   fs.utimesSync(path.join(dir, 'src', 'None.java'), new Date(), new Date(Date.now() + 5000));
   const c = await search.search(dir, { query: 'getUser' }, scope, null, await symbols.wordFilter(dir, scope));
   assert.ok(c.files.some((f) => f.rel === 'src/None.java'));
+  // 新增與刪除的檔案：沿用索引的檔案清單時也看得到
+  write(dir, 'src/New.java', 'class New { void q() { getUser(10); } }\n');
+  fs.rmSync(path.join(dir, 'src', 'Web.java'));
+  const d = await search.search(dir, { query: 'getUser' }, scope, null, await symbols.wordFilter(dir, scope));
+  assert.ok(d.fromIndex);
+  assert.ok(d.files.some((f) => f.rel === 'src/New.java'));
+  assert.ok(!d.files.some((f) => f.rel === 'src/Web.java'));
 }));

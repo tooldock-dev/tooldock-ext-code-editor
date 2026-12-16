@@ -112,12 +112,8 @@ function notifyChange(...abs) {
 /** 前 8 KB 有 NUL 字元就當成二進位檔 */
 const isBinary = (buf) => buf.subarray(0, 8000).includes(0);
 
-/**
- * Buffer → 文字（換行統一成 LF），記住換行字元與 BOM。
- * 不是合法 UTF-8 時改用 Big5 解碼並設為唯讀（Node 沒有 Big5 編碼器，存回去會變亂碼）。
- * 二進位檔回傳 { binary: true }。
- */
-function decodeText(buf) {
+/** Buffer → 原始文字（換行未處理）與編碼；二進位檔回傳 { binary: true } */
+function decodeRaw(buf) {
   let encoding = 'utf8';
   let bom = false;
   let text;
@@ -137,6 +133,18 @@ function decodeText(buf) {
       text = new TextDecoder('big5').decode(buf);
     }
   }
+  return { text, bom, encoding };
+}
+
+/**
+ * Buffer → 文字（換行統一成 LF），記住換行字元與 BOM。
+ * 不是合法 UTF-8 時改用 Big5 解碼並設為唯讀（Node 沒有 Big5 編碼器，存回去會變亂碼）。
+ * 二進位檔回傳 { binary: true }。
+ */
+function decodeText(buf) {
+  const d = decodeRaw(buf);
+  if (d.binary) return d;
+  const { text, bom, encoding } = d;
   const crlf = (text.match(/\r\n/g) || []).length;
   const lf = (text.match(/(^|[^\r])\n/g) || []).length;
   return {
@@ -145,6 +153,20 @@ function decodeText(buf) {
     bom,
     encoding,
     readOnly: encoding !== 'utf8',
+  };
+}
+
+/**
+ * 搜尋用的解碼：文字與 decodeText 完全相同（位置可以對應到編輯器），但不判斷換行字元
+ * （判斷用的兩個規則運算式比解碼本身慢好幾倍）。回傳 { text, encoding, readOnly } 或 { binary: true }。
+ */
+function decodeForSearch(buf) {
+  const d = decodeRaw(buf);
+  if (d.binary) return d;
+  return {
+    text: d.text.includes('\r') ? d.text.replace(/\r\n?/g, '\n') : d.text,
+    encoding: d.encoding,
+    readOnly: d.encoding !== 'utf8',
   };
 }
 
@@ -231,5 +253,5 @@ function binaryExt(rel) {
 }
 
 module.exports = {
-  binaryExt, excluder, inside, resolver, resolveIn, listDir, listFiles, onChange, notifyChange, decodeText, readText, encodeText, writeAtomic, writeText, create, rename, isBinary, toRel, MAX_OPEN,
+  binaryExt, excluder, inside, resolver, resolveIn, listDir, listFiles, onChange, notifyChange, decodeText, decodeForSearch, readText, encodeText, writeAtomic, writeText, create, rename, isBinary, toRel, MAX_OPEN,
 };

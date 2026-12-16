@@ -3,7 +3,7 @@
 /**
  * 索引評估：比較「每次讀每個檔案」與「先用字詞索引篩選」的搜尋速度，並量測建立索引、找呼叫者、符號搜尋。
  *
- *   node scripts/bench-index.js <專案資料夾> [--runs 5] [--out report.md] [--no-watch]
+ *   node scripts/bench-index.js <專案資料夾> [--runs 5] [--out report.md] [--no-watch] [--rg rg 的路徑] [--workers N]
  *
  * 系統有 ripgrep（rg，VS Code 內建的搜尋引擎）時，另外量 rg --json 的時間對照。
  *
@@ -23,11 +23,14 @@ const opt = (k, d) => { const i = args.indexOf(`--${k}`); return i >= 0 ? args[i
 const RUNS = Number(opt('runs', 5));
 const OUT = opt('out', null);
 const WATCH = !args.includes('--no-watch');
+if (opt('workers', null) != null) search.tuning.workers = Number(opt('workers'));
 const { spawnSync } = require('child_process');
-const HAS_RG = spawnSync('rg', ['--version']).status === 0;
+// --rg <路徑>：指定 rg（例如 VS Code 內建的 …/@vscode/ripgrep-universal/bin/darwin-arm64/rg）
+const RG = opt('rg', 'rg');
+const HAS_RG = spawnSync(RG, ['--version']).status === 0;
 /** 和搜尋條件相同的 rg 參數（--json 會輸出每一筆符合與內容，和這裡產生預覽的工作量相近） */
 const rgArgs = (q) => ['--json', ...(q.caseSens ? [] : ['-i']), ...(q.word ? ['-w'] : []), ...(q.regex ? [] : ['-F']), '-g', '!build', '-g', '!target', '-g', '!out', '-g', '!dist', '--', q.query, '.'];
-const rgTime = (q) => timeIt(() => { const r = spawnSync('rg', rgArgs(q), { cwd: root, maxBuffer: 1 << 30 }); return r.stdout.length; });
+const rgTime = (q) => timeIt(() => { const r = spawnSync(RG, rgArgs(q), { cwd: root, maxBuffer: 1 << 30 }); return r.stdout.length; });
 const scope = { exclude: 'node_modules, .git, .svn, .hg, .DS_Store, Thumbs.db, __pycache__', patterns: '.build, build, dist, out, target', gitignore: true };
 
 const now = () => Number(process.hrtime.bigint() / 1000n) / 1000;
@@ -65,7 +68,7 @@ async function callersNoIndex(name) {
   symbols.configure({ dataDir: data, watch: WATCH });
   out(`# 索引評估：${path.basename(root)}`);
   out();
-  out(`- 機器：${os.platform()} ${os.arch()}、${os.cpus().length} 核、Node ${process.version}；每項取 ${RUNS} 次中位數（已暖身，檔案在作業系統快取中）`);
+  out(`- 機器：${os.platform()} ${os.arch()}、${os.cpus().length} 核、Node ${process.version}；每項取 ${RUNS} 次中位數（已暖身，檔案在作業系統快取中）；搜尋 worker ${search.tuning ? search.tuning.workers : 0} 個`);
 
   // 1. 建立索引（第一次）
   let t0 = now();
@@ -137,6 +140,7 @@ async function callersNoIndex(name) {
     out(`| 跳到定義 | \`${name}\` | ${r.last.items.length} 個 | ${ms(r.ms)} ms | |`);
   }
   symbols.close();
+  if (search.stopWorkers) search.stopWorkers();
   fs.rmSync(data, { recursive: true, force: true });
   if (OUT) fs.writeFileSync(OUT, `${lines.join('\n')}\n`);
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -3,22 +3,28 @@
  * 跨檔案搜尋與取代。
  * 搜尋：走過專案檔案（套用檔案樹的排除清單與包含／排除樣式），跳過二進位與過大的檔案，
  * 以和編輯器相同的方式解碼（換行統一成 LF），所以位置可以直接對應到編輯器的內容。
- * 索引：傳入 opts.index（symbols.wordFilter 的結果）時，字詞袋確定不含查詢字詞的檔案不讀（規則運算式不適用）。
+ * 索引：傳入 opts.index（symbols.wordFilter 的結果）時，字詞袋確定不含查詢字詞的檔案不讀（規則運算式不適用）；
+ *   索引的範圍和這次搜尋相同時，直接用索引的檔案清單，不再走一次資料夾。
+ * 平行處理：候選檔案夠多時，交給 worker threads（search-worker.js）同步讀檔與比對，每個 worker 一次一批；
+ *   worker 不能用時（建立失敗、當掉）改回主執行緒的非同步讀檔。
  * 取代：重新讀檔，確認每一處的原文還和搜尋時一樣才寫入，並保留換行字元與 BOM。
  */
-const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const C = require('../ui/code-core');
 const files = require('./files');
-const { Ignorer, scopeOf } = require('./ignore');
+const { Ignorer, scopeOf, scopeKey } = require('./ignore');
+const { searchFileAsync, MAX_FILE } = require('./search-scan');
 
-const MAX_FILE = 10 * 1024 * 1024; // 超過就不搜尋
 const MAX_MATCHES = 20000; // 全部檔案合計最多列出的筆數
 const MAX_SEARCH_FILES = 100000;
-const CONCURRENCY = 8; // 同時讀取的檔案數
-const tuning = { progressMs: 150 }; // 逐步回報的間隔（測試可調整）
-
-const HEAD = 8000; // 判斷二進位檔讀取的前段大小（與 files.isBinary 相同）
+const CONCURRENCY = 8; // 主執行緒同時讀取的檔案數
+const CORES = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+/**
+ * progressMs：逐步回報的間隔；workers：worker 數量（0 表示不用 worker）；minWorkerFiles：候選檔案少於這個數量時在主執行緒處理；
+ * idleMs：worker 閒置多久後結束。測試可調整。
+ */
+const tuning = { progressMs: 150, workers: CORES >= 2 ? Math.min(8, CORES) : 0, minWorkerFiles: 64, idleMs: 60000 };
 
 const { binaryExt } = files;
 
@@ -26,55 +32,75 @@ let current = 0;
 
 const tick = () => new Promise((r) => setImmediate(r));
 
-/** 從 fh 的 pos 位置讀滿 len 個位元組到 buf[at..]；遇到檔尾提早結束，回傳實際讀到的數量 */
-async function readIntoAsync(fh, buf, at, len, pos) {
-  let n = 0;
-  while (n < len) {
-    const { bytesRead } = await fh.read(buf, at + n, len - n, pos + n);
-    if (!bytesRead) break;
-    n += bytesRead;
+/* ───────────── worker 池 ───────────── */
+
+const pool = { list: [], broken: false, idleTimer: null, seq: 0 };
+
+function stopWorkers() {
+  clearTimeout(pool.idleTimer);
+  pool.idleTimer = null;
+  for (const wk of pool.list.splice(0)) {
+    for (const p of wk.pending.values()) p.reject(new Error('worker 已結束'));
+    wk.pending.clear();
+    wk.w.terminate().catch(() => {});
   }
-  return n;
 }
 
-/**
- * 讀出要搜尋的檔案內容：先讀前 8 KB 判斷是不是二進位檔，是文字檔才讀完整個檔案，
- * 避免把沒被忽略的建置產物、圖片整個讀進來。回傳 { buf, mtime } 或略過原因 { skip }。
- * 非同步讀取，搜尋時可以同時讀好幾個檔案，也不會卡住其他操作。
- */
-async function readCandidateAsync(abs) {
-  let fh;
-  try { fh = await fs.promises.open(abs, 'r'); } catch { return { skip: 'missing' }; }
+function dropWorker(wk, err) {
+  const i = pool.list.indexOf(wk);
+  if (i >= 0) pool.list.splice(i, 1);
+  for (const p of wk.pending.values()) p.reject(err);
+  wk.pending.clear();
+  wk.w.terminate().catch(() => {});
+}
+
+/** 取得 worker（不夠時建立）；不能用時回傳 null */
+function workers() {
+  const n = tuning.workers;
+  if (pool.broken || n < 1) return null;
+  clearTimeout(pool.idleTimer);
+  pool.idleTimer = null;
   try {
-    const st = await fh.stat();
-    if (!st.isFile()) return { skip: 'missing' };
-    if (st.size > MAX_FILE) return { skip: 'large' };
-    const head = Buffer.allocUnsafe(Math.min(HEAD, st.size));
-    const h = await readIntoAsync(fh, head, 0, head.length, 0);
-    // UTF-16 有 BOM 的檔案本來就有 NUL，交給 decodeText 判斷
-    const utf16 = h >= 2 && ((head[0] === 0xff && head[1] === 0xfe) || (head[0] === 0xfe && head[1] === 0xff));
-    if (!utf16 && files.isBinary(head.subarray(0, h))) return { skip: 'binary' };
-    if (h < head.length || st.size <= HEAD) return { buf: head.subarray(0, h), mtime: st.mtimeMs };
-    const buf = Buffer.allocUnsafe(st.size);
-    head.copy(buf, 0, 0, h);
-    const n = h + await readIntoAsync(fh, buf, h, st.size - h, h);
-    return { buf: buf.subarray(0, n), mtime: st.mtimeMs };
-  } finally {
-    await fh.close().catch(() => {});
+    const { Worker } = require('worker_threads');
+    while (pool.list.length < n) {
+      const wk = { w: new Worker(path.join(__dirname, 'search-worker.js')), pending: new Map() };
+      wk.w.unref(); // 閒置時不讓程序因為 worker 而不能結束；有工作時 ref
+      wk.w.on('message', ({ id, out }) => {
+        const p = wk.pending.get(id);
+        if (!p) return;
+        wk.pending.delete(id);
+        if (!wk.pending.size) wk.w.unref();
+        p.resolve(out);
+      });
+      wk.w.on('error', (err) => dropWorker(wk, err));
+      wk.w.on('exit', () => dropWorker(wk, new Error('worker 已結束')));
+      pool.list.push(wk);
+    }
+  } catch {
+    pool.broken = true;
+    stopWorkers();
+    return null;
   }
+  return pool.list.slice(0, n);
 }
 
-/** 讀到的內容 → { matches, truncated, mtime, readOnly } 或略過原因 { skip } */
-function matchIn(got, re, opts, limit) {
-  if (got.skip) return got;
-  const doc = files.decodeText(got.buf);
-  if (doc.binary) return { skip: 'binary' };
-  const r = C.findInText(doc.text, re, { limit, groups: !!opts.regex });
-  return { ...r, mtime: got.mtime, readOnly: doc.readOnly ? doc.encoding : '' };
+/** 所有 worker 都沒有工作時，閒置一段時間後結束 */
+function idleSoon() {
+  if (pool.idleTimer || pool.list.some((wk) => wk.pending.size)) return;
+  pool.idleTimer = setTimeout(stopWorkers, tuning.idleMs);
+  if (pool.idleTimer.unref) pool.idleTimer.unref();
 }
 
-/** 單一檔案：回傳 { matches, truncated, readOnly } 或略過原因 { skip } */
-const searchFileAsync = async (abs, re, opts, limit) => matchIn(await readCandidateAsync(abs), re, opts, limit);
+function runChunk(wk, msg) {
+  return new Promise((resolve, reject) => {
+    const id = ++pool.seq;
+    wk.pending.set(id, { resolve, reject });
+    wk.w.ref();
+    wk.w.postMessage({ ...msg, id });
+  });
+}
+
+/* ───────────── 搜尋 ───────────── */
 
 /**
  * 搜尋專案：opts = { query, regex, caseSens, word, include, exclude, skip（不搜尋的相對路徑，例如已在編輯器開啟的檔案）, only（只搜尋這些相對路徑） }
@@ -93,6 +119,7 @@ async function search(root, opts, scopeArg, onProgress = null, index = null) {
   let re;
   try { re = C.searchRegex(opts); } catch (err) { throw new Error(`規則運算式有誤：${err.message}`); }
   if (!re) return { files: [], total: 0, searched: 0, skipped: {}, truncated: false, hidden: [], ignored: 0 };
+  const groups = !!opts.regex;
   const keep = C.pathFilter(opts.include, opts.exclude);
   const skipSet = new Set(opts.skip || []);
   const ignore = scope.patterns || scope.gitignore ? new Ignorer(root, scope) : null;
@@ -106,17 +133,38 @@ async function search(root, opts, scopeArg, onProgress = null, index = null) {
   // 畫面給的 only 全部都要檢查。已知限制：列出之後、讀檔之前若有人把一般檔案換成指到外面的符號連結，
   // 仍會讀到外面（需本機有人刻意操作；本機編輯器可接受，換取每個檔案省一次 realpath）。
   let links = null;
+  let fromIndex = false;
   if (Array.isArray(opts.only)) list = opts.only.filter((r) => typeof r === 'string');
-  else ({ files: list, truncated: tooMany, ignored, links } = files.listFiles(root, excludeSetting, MAX_SEARCH_FILES, { ignore }));
+  else if (index && index.list && index.key === scopeKey(scope)) {
+    // 索引的範圍和這次搜尋相同（而且剛更新過）：用它的檔案清單，不再走一次資料夾
+    ({ files: list, truncated: tooMany, ignored, links } = index.list());
+    fromIndex = true;
+  } else ({ files: list, truncated: tooMany, ignored, links } = files.listFiles(root, excludeSetting, MAX_SEARCH_FILES, { ignore }));
   const needles = index ? C.wordNeedles(opts) : null;
   let pruned = 0; // 索引確定不符合、沒有讀的檔案數
-  const out = [];
   const skipped = { binary: 0, large: 0 };
+  const resolve = files.resolver(root);
+  const live = () => token === current;
+
+  // 1. 挑出要讀的檔案（在主執行緒，很快）
+  const cand = []; // [序號, 相對路徑, 絕對路徑]
+  for (let i = 0; i < list.length; i++) {
+    if (i % 5000 === 4999) { await tick(); if (!live()) return { canceled: true }; }
+    const rel = list[i];
+    if (skipSet.has(rel) || (!opts.only && !keep(rel))) continue;
+    if (binaryExt(rel)) { skipped.binary++; continue; }
+    if (needles && !C.blobMayMatch(index.get(rel), needles)) { pruned++; continue; }
+    let abs;
+    try { abs = links && !links.has(rel) ? path.join(root, rel) : resolve(rel); } catch { continue; }
+    cand.push([i, rel, abs]);
+  }
+
+  // 2. 讀檔與比對：結果依讀完的先後交給 take
+  const out = [];
   let total = 0;
   let searched = 0;
   let truncated = false;
-  const resolve = files.resolver(root);
-  const live = () => token === current;
+  let stop = false;
   let sent = 0; // out 裡已經回報過的數量
   let lastFlush = Date.now();
   const strip = ({ i, ...f }) => f; // i 只用來排序，不送出
@@ -129,42 +177,78 @@ async function search(root, opts, scopeArg, onProgress = null, index = null) {
   };
   if (onProgress) onProgress({ files: [], hidden, total: 0, searched: 0 });
 
+  const take = (c, r) => {
+    if (stop) return;
+    const [i, rel, abs] = c;
+    if (r.skip) { if (skipped[r.skip] !== undefined) skipped[r.skip]++; return; }
+    searched++;
+    let { matches } = r;
+    if (total + matches.length > MAX_MATCHES) { matches = matches.slice(0, MAX_MATCHES - total); truncated = true; }
+    if (matches.length) {
+      out.push({ rel, file: abs, mtime: r.mtime, readOnly: r.readOnly, matches, i });
+      total += matches.length;
+    }
+    if (r.truncated || total >= MAX_MATCHES) { truncated = true; stop = true; }
+    if (Date.now() - lastFlush >= tuning.progressMs) flush();
+  };
+
   let next = 0;
-  let stop = false;
-  const worker = async () => {
+  // 主執行緒：非同步讀檔（worker 不能用、候選檔案很少時）
+  const local = async () => {
     while (!stop) {
       if (!live()) { stop = true; return; }
-      const i = next++;
-      if (i >= list.length) return;
-      if (i % 40 === 39) await tick(); // 都在快取時讀檔也很快完成，定期讓出給其他工作
-      const rel = list[i];
-      if (skipSet.has(rel) || (!opts.only && !keep(rel))) continue;
-      if (binaryExt(rel)) { skipped.binary++; continue; }
-      if (needles && !C.blobMayMatch(index.get(rel), needles)) { pruned++; continue; }
-      let abs;
-      try { abs = links && !links.has(rel) ? path.join(root, rel) : resolve(rel); } catch { continue; }
+      const k = next++;
+      if (k >= cand.length) return;
+      if (k % 40 === 39) await tick(); // 都在快取時讀檔也很快完成，定期讓出給其他工作
       let r;
-      try { r = await searchFileAsync(abs, re, opts, Math.max(1, MAX_MATCHES - total)); } catch { continue; }
+      try { r = await searchFileAsync(cand[k][2], re, groups, Math.max(1, MAX_MATCHES - total)); } catch { continue; }
       if (stop || !live()) return;
-      if (r.skip) { if (skipped[r.skip] !== undefined) skipped[r.skip]++; continue; }
-      searched++;
-      let { matches } = r;
-      if (total + matches.length > MAX_MATCHES) { matches = matches.slice(0, MAX_MATCHES - total); truncated = true; }
-      if (matches.length) {
-        out.push({ rel, file: abs, mtime: r.mtime, readOnly: r.readOnly, matches, i });
-        total += matches.length;
-      }
-      if (r.truncated || total >= MAX_MATCHES) { truncated = true; stop = true; }
-      if (Date.now() - lastFlush >= tuning.progressMs) flush();
+      take(cand[k], r);
     }
   };
-  await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+  const ws = cand.length >= tuning.minWorkerFiles ? workers() : null;
+  if (ws && ws.length) {
+    // 每批的大小：讓每個 worker 大約分到 8 批，方便平均分配與中途停止
+    const size = Math.max(4, Math.min(64, Math.ceil(cand.length / (ws.length * 8))));
+    const msg = { source: re.source, flags: re.flags, groups };
+    const drive = async (wk) => {
+      while (!stop) {
+        if (!live()) { stop = true; return; }
+        const from = next;
+        if (from >= cand.length) return;
+        next = Math.min(cand.length, from + size);
+        const batch = cand.slice(from, next);
+        let res;
+        try {
+          res = await runChunk(wk, { ...msg, limit: Math.max(1, MAX_MATCHES - total), items: batch.map((c, k) => [k, c[2]]) });
+        } catch {
+          // worker 當掉：這一批改在主執行緒處理，這個 worker 不再使用（剩下的由其他 worker 或最後的主執行緒處理），之後的搜尋不用 worker
+          pool.broken = true;
+          for (const c of batch) {
+            if (stop || !live()) return;
+            let r;
+            try { r = await searchFileAsync(c[2], re, groups, Math.max(1, MAX_MATCHES - total)); } catch { continue; }
+            take(c, r);
+          }
+          return;
+        }
+        if (!live()) { stop = true; return; }
+        for (const [k, r] of res) take(batch[k], r);
+      }
+    };
+    await Promise.all(ws.map(drive));
+    idleSoon();
+    if (!stop && live() && next < cand.length) await Promise.all(Array.from({ length: CONCURRENCY }, local));
+  } else {
+    await Promise.all(Array.from({ length: CONCURRENCY }, local));
+  }
   if (!live()) return { canceled: true };
+  const extra = { skipped, truncated, tooMany, hidden, ignored, pruned, indexed: !!needles, fromIndex };
   if (onProgress) {
-    return { files: out.slice(sent).map(strip), streamed: true, total, searched, skipped, truncated, tooMany, hidden, ignored, pruned, indexed: !!needles };
+    return { files: out.slice(sent).map(strip), streamed: true, total, searched, ...extra };
   }
   out.sort((a, b) => a.i - b.i);
-  return { files: out.map(strip), total, searched, skipped, truncated, tooMany, hidden, ignored, pruned, indexed: !!needles };
+  return { files: out.map(strip), total, searched, ...extra };
 }
 
 function cancel() { current++; }
@@ -197,4 +281,4 @@ function replaceInFiles(root, items, op) {
   return results;
 }
 
-module.exports = { search, cancel, replaceInFiles, searchFileAsync, tuning, MAX_FILE, MAX_MATCHES };
+module.exports = { search, cancel, replaceInFiles, stopWorkers, tuning, MAX_FILE, MAX_MATCHES };

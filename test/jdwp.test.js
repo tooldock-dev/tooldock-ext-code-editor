@@ -44,14 +44,13 @@ public class App {
     }
 }
 `;
+const { HOMES } = require('./jdk-homes');
+
 const LINE = (s) => SRC.split('\n').findIndex((l) => l.includes(s)) + 1;
 
 function jdks() {
   const out = [];
-  for (const [label, dir] of [['JDK 21', '/usr/lib/jvm/java-21-openjdk-amd64'], ['JDK 8', '/usr/lib/jvm/java-8-openjdk-amd64']]) {
-    const home = process.env[label === 'JDK 8' ? 'TEST_JDK8' : 'TEST_JDK21'] || dir;
-    if (fs.existsSync(path.join(home, 'bin', 'javac'))) out.push([label, home]);
-  }
+  for (const v of [21, 8]) if (HOMES[v]) out.push([`JDK ${v}`, HOMES[v]]);
   return out;
 }
 

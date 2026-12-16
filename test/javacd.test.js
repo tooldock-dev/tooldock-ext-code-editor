@@ -10,8 +10,7 @@ const javacd = require('../backend/java/javacd');
 const { parseDiagnostics } = require('../backend/java/build');
 const { fastStartOpts } = require('../backend/java/run');
 
-const HOMES = { 21: '/usr/lib/jvm/java-21-openjdk-amd64', 8: '/usr/lib/jvm/java-8-openjdk-amd64' };
-const have = (v) => fs.existsSync(path.join(HOMES[v], 'bin', 'javac'));
+const { HOMES, have } = require('./jdk-homes');
 const write = (f, t) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, t); };
 const argLine = (a) => `"${String(a).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 

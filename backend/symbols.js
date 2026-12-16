@@ -31,7 +31,7 @@ const MAX_CACHE = 256 * 1024 * 1024; // 存檔超過這個大小就不存（每�
 const MAX_DIRTY = 5000; // 監看到的變動超過這麼多就改成全面檢查
 const SAVE_DELAY = 3000;
 // 擴充版本變了就不沿用存檔（解析規則可能改了）
-const CACHE_VERSION = `3:${require('../package.json').version}`;
+const CACHE_VERSION = `4:${require('../package.json').version}`;
 const NODE_MAJOR = Number(process.versions.node.split('.')[0]);
 const WATCH_PLATFORMS = new Set(['darwin', 'win32', ...(NODE_MAJOR >= 20 ? ['linux'] : [])]);
 
@@ -39,7 +39,8 @@ const config = { dataDir: null, watch: false };
 
 /**
  * root → {
- *   files: Map<rel, { mtime, size, family, syms: [name, kind, line, col, text, owner][], words: 字詞袋|null（不知道） }>, busy: Promise|null,
+ *   files: Map<rel, { mtime, size, family, syms: [name, kind, line, col, text, owner][], words: 字詞袋|null（不知道）, link: 本身是符號連結 }>, busy: Promise|null,
+ *   listInfo: 上次全面檢查的 { truncated, ignored }（跨檔案搜尋沿用檔案清單時回報）,
  *   key: 範圍設定（scopeKey）, full: 下次查詢要全面檢查, dirty: Set<rel>（監看到的變動）,
  *   watcher, skipName / ignore: 上次檢查時的排除規則（過濾監看事件用）, saveTimer
  * }
@@ -55,10 +56,10 @@ function configure({ dataDir, watch } = {}) {
 
 const stats = { parsedFiles: 0, parseMs: 0 };
 
-function parseFile(abs, rel, st) {
+function parseFile(abs, rel, st, link) {
   const lang = C.langFor(rel);
   const family = C.symbolFamily(lang);
-  const entry = { mtime: st.mtimeMs, size: st.size, family, syms: [], words: null };
+  const entry = { mtime: st.mtimeMs, size: st.size, family, syms: [], words: null, link };
   if (st.size > MAX_FILE) return entry;
   let doc;
   try { doc = files.decodeText(fs.readFileSync(abs)); } catch { return entry; }
@@ -91,7 +92,8 @@ function load(idx, root) {
   try {
     const j = JSON.parse(fs.readFileSync(f, 'utf8'));
     if (j.v !== CACHE_VERSION || j.root !== root || !Array.isArray(j.files)) return;
-    for (const [rel, mtime, size, family, syms, words] of j.files) idx.files.set(rel, { mtime, size, family, syms, words: words ?? null });
+    for (const [rel, mtime, size, family, syms, words, link] of j.files) idx.files.set(rel, { mtime, size, family, syms, words: words ?? null, link: !!link });
+    if (j.listInfo) idx.listInfo = j.listInfo;
     idx.key = j.key;
     idx.saved = true;
   } catch { /* 沒有存檔或格式不對：重新建立 */ }
@@ -105,8 +107,8 @@ function save(idx, root) {
   try {
     fs.mkdirSync(path.dirname(f), { recursive: true });
     const list = [];
-    for (const [rel, e] of idx.files) list.push([rel, e.mtime, e.size, e.family, e.syms, e.words]);
-    const json = JSON.stringify({ v: CACHE_VERSION, root, key: idx.key, savedAt: Date.now(), files: list });
+    for (const [rel, e] of idx.files) list.push(e.link ? [rel, e.mtime, e.size, e.family, e.syms, e.words, 1] : [rel, e.mtime, e.size, e.family, e.syms, e.words]);
+    const json = JSON.stringify({ v: CACHE_VERSION, root, key: idx.key, savedAt: Date.now(), listInfo: idx.listInfo, files: list });
     if (json.length > MAX_CACHE) { fs.rmSync(f, { force: true }); return; }
     files.writeAtomic(f, json);
   } catch { /* 存不了就算了，下次重新建立 */ }
@@ -166,7 +168,7 @@ files.onChange((abs) => {
 function getIndex(root) {
   let idx = indexes.get(root);
   if (!idx) {
-    idx = { files: new Map(), busy: null, key: null, full: true, dirty: new Set(), watcher: null, skipName: null, ignore: null, saveTimer: null };
+    idx = { files: new Map(), busy: null, key: null, full: true, dirty: new Set(), watcher: null, skipName: null, ignore: null, saveTimer: null, listInfo: { truncated: false, ignored: 0 } };
     indexes.set(root, idx);
     load(idx, root);
     startWatch(idx, root);
@@ -176,14 +178,14 @@ function getIndex(root) {
 
 /* ───────────── 更新索引 ───────────── */
 
-/** 檢查一個檔案：回傳 1 表示重新解析了 */
-function updateFile(idx, root, rel) {
+/** 檢查一個檔案（link：本身是符號連結）：回傳 1 表示重新解析了 */
+function updateFile(idx, root, rel, link) {
   let st;
   try { st = fs.statSync(path.join(root, rel)); } catch { st = null; }
   if (!st || !st.isFile()) { idx.files.delete(rel); return 0; }
   const old = idx.files.get(rel);
-  if (old && old.mtime === st.mtimeMs && old.size === st.size) return 0;
-  idx.files.set(rel, parseFile(path.join(root, rel), rel, st));
+  if (old && old.mtime === st.mtimeMs && old.size === st.size) { old.link = link; return 0; }
+  idx.files.set(rel, parseFile(path.join(root, rel), rel, st, link));
   return 1;
 }
 
@@ -198,7 +200,8 @@ function removeUnder(idx, prefix, keep) {
 
 /** 走過 start 資料夾（'' 為整個專案）底下，更新改過的檔案、移除不存在或不在範圍內的 */
 async function scanDir(idx, root, scope, ignore, start) {
-  const { files: list } = files.listFiles(root, scope.exclude, MAX_FILES, { ignore, start });
+  const { files: list, truncated, ignored, links } = files.listFiles(root, scope.exclude, MAX_FILES, { ignore, start });
+  if (!start) idx.listInfo = { truncated, ignored };
   const alive = new Set();
   let parsed = 0;
   for (let i = 0; i < list.length; i++) {
@@ -206,7 +209,7 @@ async function scanDir(idx, root, scope, ignore, start) {
     const rel = list[i];
     if (!indexable(rel)) continue;
     alive.add(rel);
-    parsed += updateFile(idx, root, rel);
+    parsed += updateFile(idx, root, rel, links.has(rel));
   }
   const removed = removeUnder(idx, start, alive);
   return { parsed, removed };
@@ -222,9 +225,13 @@ async function scanDirty(idx, root, scope, ignore, dirty) {
     const rel = dirty[i];
     if (rel.split('/').some(skipName)) continue;
     let st;
-    try { st = fs.statSync(path.join(root, rel)); } catch { st = null; }
+    try { st = fs.lstatSync(path.join(root, rel)); } catch { st = null; }
     if (!st) { removed += removeUnder(idx, rel); continue; }
+    const link = st.isSymbolicLink();
+    if (link) { try { st = fs.statSync(path.join(root, rel)); } catch { /* 斷掉的連結：updateFile 會移除 */ } }
     if (st.isDirectory()) {
+      // 指到資料夾的符號連結：listFiles 不進入，索引也不收
+      if (link) { removed += removeUnder(idx, rel); continue; }
       if (ignore && ignore.pathIgnored(rel, true)) { removed += removeUnder(idx, rel); continue; }
       const r = await scanDir(idx, root, scope, ignore, rel);
       parsed += r.parsed;
@@ -232,7 +239,7 @@ async function scanDirty(idx, root, scope, ignore, dirty) {
     } else if (!indexable(rel) || (ignore && ignore.pathIgnored(rel, false))) {
       if (idx.files.delete(rel)) removed++;
     } else {
-      parsed += updateFile(idx, root, rel);
+      parsed += updateFile(idx, root, rel, link);
     }
   }
   return { parsed, removed };
@@ -310,7 +317,18 @@ async function wordFilter(root, scopeArg) {
     return null;
   }
   const r = await refresh(root, scopeArg);
-  return { get: (rel) => { const e = idx.files.get(rel); return e ? e.words : undefined; }, stats: r };
+  return {
+    get: (rel) => { const e = idx.files.get(rel); return e ? e.words : undefined; },
+    stats: r,
+    key,
+    /** 索引的檔案清單（已排除二進位副檔名），格式同 files.listFiles；範圍和 key 相同的搜尋可以直接用 */
+    list: () => {
+      const list = [];
+      const links = new Set();
+      for (const [rel, e] of idx.files) { list.push(rel); if (e.link) links.add(rel); }
+      return { files: list, links, ...idx.listInfo };
+    },
+  };
 }
 
 /**

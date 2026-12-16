@@ -55,6 +55,65 @@ test('跨檔案搜尋：先讀前段判斷二進位，文字檔讀完整內容�
   assert.equal(r.files.find((f) => f.rel === 'u16.txt').readOnly, 'utf-16le');
 }));
 
+test('跨檔案搜尋：worker 平行處理的結果與主執行緒相同（編碼、CRLF、二進位、群組、上限、逐步回報）', () => withTmp(async (dir) => {
+  for (let i = 0; i < 120; i++) write(dir, `d${i % 5}/f${i}.txt`, i % 4 ? `none ${i}\n` : `foo(${i}) and foo\r\nbar foo\r\n`);
+  write(dir, 'big5.txt', Buffer.concat([Buffer.from('foo '), Buffer.from([0xa4, 0xa4, 0xa4, 0xe5])]));
+  write(dir, 'u16.txt', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('x foo\n', 'utf16le')]));
+  write(dir, 'bin.dat', Buffer.from([0x66, 0x6f, 0x6f, 0, 1]));
+  write(dir, 'nul.txt', Buffer.concat([Buffer.from('foo'), Buffer.from([0, 1])]));
+  write(dir, 'long.txt', `${'x'.repeat(20000)}\nfoo\n`);
+  write(dir, 'many.txt', 'foo '.repeat(25000)); // 超過 20000 筆上限
+  const saved = { ...search.tuning };
+  const run = async (workers, q, onProgress) => {
+    Object.assign(search.tuning, { workers, minWorkerFiles: 0 });
+    try { return await search.search(dir, q, '', onProgress); } finally { Object.assign(search.tuning, saved); }
+  };
+  const shape = (r) => ({ ...r, files: r.files.map(({ mtime, ...f }) => f) });
+  try {
+    for (const q of [{ query: 'foo' }, { query: 'FOO', caseSens: true }, { query: 'foo', word: true }, { query: 'foo\\((\\d+)\\)', regex: true }, { query: 'bar foo\n' }]) {
+      const a = await run(0, q);
+      const b = await run(3, q);
+      if (!a.truncated) assert.deepEqual(shape(b), shape(a), JSON.stringify(q));
+      else { assert.ok(b.truncated); assert.equal(b.total, a.total); }
+    }
+    const r = await run(3, { query: 'foo\\((\\d+)\\)', regex: true });
+    assert.deepEqual(r.files[0].matches[0].g, ['0']);
+    const crlf = (await run(3, { query: 'bar' })).files.find((f) => f.rel === 'd0/f0.txt').matches[0];
+    assert.deepEqual([crlf.line, crlf.col, crlf.start], [2, 1, 15], '位置以 LF 計算');
+    const enc = await run(3, { query: 'foo', exclude: 'many.txt' });
+    assert.equal(enc.files.find((f) => f.rel === 'big5.txt').readOnly, 'big5');
+    assert.equal(enc.files.find((f) => f.rel === 'u16.txt').readOnly, 'utf-16le');
+    assert.ok(!enc.files.some((f) => f.rel === 'nul.txt' || f.rel === 'bin.dat'));
+    assert.equal(enc.skipped.binary, 2);
+    // 逐步回報：回報與最後回傳合起來和一次回傳相同
+    search.tuning.progressMs = 0;
+    const events = [];
+    const s = await run(2, { query: 'foo', exclude: 'many.txt' }, (p) => events.push(p));
+    const streamed = [...events.flatMap((e) => e.files), ...s.files].map((f) => f.rel).sort();
+    assert.deepEqual(streamed, enc.files.map((f) => f.rel).sort());
+  } finally {
+    Object.assign(search.tuning, saved);
+    search.stopWorkers();
+  }
+}));
+
+test('跨檔案搜尋：新的搜尋取消還在 worker 裡跑的舊搜尋', () => withTmp(async (dir) => {
+  for (let i = 0; i < 400; i++) write(dir, `f${i}.txt`, 'foo\n'.repeat(50));
+  const saved = { ...search.tuning };
+  Object.assign(search.tuning, { workers: 2, minWorkerFiles: 0 });
+  try {
+    const first = search.search(dir, { query: 'foo' }, '');
+    const second = search.search(dir, { query: 'foo', word: true }, '');
+    assert.deepEqual(await first, { canceled: true });
+    const r = await second;
+    assert.equal(r.files.length, 400);
+    assert.equal(r.total, 20000);
+  } finally {
+    Object.assign(search.tuning, saved);
+    search.stopWorkers();
+  }
+}));
+
 test('跨檔案搜尋：逐步回報結果，回報與最後回傳合起來和一次回傳相同', () => withTmp(async (dir) => {
   for (let i = 0; i < 300; i++) write(dir, `d${i % 7}/f${i}.txt`, i % 3 ? 'none\n' : 'hit hit\n');
   const whole = await search.search(dir, { query: 'hit' }, '');
