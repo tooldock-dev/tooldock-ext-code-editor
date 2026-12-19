@@ -32,8 +32,8 @@ function configure({ dir, disabled } = {}) {
 
 const daemonErr = (msg) => Object.assign(new Error(msg), { daemon: true });
 
-// 資料夾內容的版本：內容改變（例如加了 javacd.jar）時換一個資料夾，不沿用舊版留下的
-const LAYOUT = 'jar1';
+// 資料夾內容的版本：內容改變（例如加了直通協定）時換一個資料夾，不沿用舊版留下的
+const LAYOUT = 'jar2';
 
 /** 用這個 JDK 編譯 JavacServer.java（已經編譯過就直接用） */
 async function serverClasses(jdk) {
@@ -167,15 +167,15 @@ class Daemon {
     }
   }
 
-  /** 編譯一個 javac 參數檔；回傳 { code, lines } */
-  compile(argfile, onLine) {
+  /** 編譯一個 javac 參數檔或直通指令列；回傳 { code, lines } */
+  sendLine(payload, onLine) {
     const job = this.queue.then(async () => {
       await this.start();
       clearTimeout(this.idle);
       const r = await new Promise((resolve, reject) => {
         this.pending = { resolve, reject, lines: [], onLine };
         this.hold(true);
-        this.child.stdin.write(`${argfile}\n`);
+        this.child.stdin.write(`${payload}\n`);
       }).finally(() => this.hold(false));
       this.compiles++;
       if (this.compiles >= MAX_COMPILES) this.stop();
@@ -187,6 +187,14 @@ class Daemon {
     });
     this.queue = job.catch(() => {});
     return job;
+  }
+
+  compile(argfile, onLine) {
+    return this.sendLine(argfile, onLine);
+  }
+
+  compileDirect(cpKey, args, onLine) {
+    return this.sendLine(formatDirectLine(cpKey, args), onLine);
   }
 
   stop() {
@@ -210,15 +218,24 @@ function daemonFor(jdk) {
   return d;
 }
 
+const escDirect = (s) => String(s).replace(/\\/g, '\\\\').replace(/\t/g, '\\t').replace(/\n/g, '\\n').replace(/\r/g, '\\r');
+const formatDirectLine = (cpKey, args) => `\u0002${[escDirect(cpKey || ''), ...args.map(escDirect)].join('\t')}`;
+
 /** 用常駐 javac 編譯；不能用時丟出 err.daemon（呼叫端改用一般的 javac） */
 async function compile(jdk, argfile, onLine) {
   if (config.disabled) throw daemonErr('已停用常駐 javac');
   return daemonFor(jdk).compile(argfile, onLine);
 }
 
+/** 直通協定編譯：免去磁碟 argfile I/O，並以 cpKey 直接對應 StandardJavaFileManager 快取 */
+async function compileDirect(jdk, { cpKey = '', args = [] }, onLine) {
+  if (config.disabled) throw daemonErr('已停用常駐 javac');
+  return daemonFor(jdk).compileDirect(cpKey, args, onLine);
+}
+
 /**
- * 預先啟動並暖機：編譯一個很小的類別，讓 javac 先載入、JIT 一部分。
- * 開啟 Java 檔案時呼叫，按下執行時就不用等 JVM 與 javac 啟動。
+ * 預先啟動並暖機：背景編譯 6 次極小的類別，讓 C2 JIT 提前編譯熱點，
+ * 每次之間讓出佇列，不阻塞使用者真正的編譯請求。
  */
 async function prewarm(jdk) {
   if (config.disabled || !jdk || !jdk.javac) return false;
@@ -229,9 +246,10 @@ async function prewarm(jdk) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'javacd-warm-'));
     const src = path.join(dir, 'Warm.java');
     fs.writeFileSync(src, 'import java.util.*;\npublic class Warm { List<String> a = new ArrayList<>(); String f(Map<String, Integer> m) { return a.toString() + m; } }\n');
-    const argfile = path.join(dir, 'args');
-    fs.writeFileSync(argfile, ['-d', dir, src].map((a) => `"${a.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`).join('\n'));
-    for (let i = 0; i < 3; i++) await d.compile(argfile);
+    for (let i = 0; i < 6; i++) {
+      await d.compileDirect('warm', ['-d', dir, src]);
+      await new Promise((r) => setImmediate(r));
+    }
     fs.rmSync(dir, { recursive: true, force: true });
     return true;
   } catch {
@@ -242,4 +260,4 @@ async function prewarm(jdk) {
 
 function stopAll() { for (const d of daemons.values()) d.stop(); daemons.clear(); }
 
-module.exports = { configure, compile, prewarm, stopAll, daemonArgs, _daemons: daemons };
+module.exports = { configure, compile, compileDirect, prewarm, stopAll, daemonArgs, formatDirectLine, _daemons: daemons };

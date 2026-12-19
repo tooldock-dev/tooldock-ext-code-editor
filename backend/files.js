@@ -115,6 +115,13 @@ function notifyChange(...abs) {
 /** 前 8 KB 有 NUL 字元就當成二進位檔 */
 const isBinary = (buf) => buf.subarray(0, 8000).includes(0);
 
+/** 模組層級共用 TextDecoder（避免每讀一個檔案重新配置實例） */
+const { isUtf8 } = require('buffer');
+const UTF8_FATAL = new TextDecoder('utf-8', { fatal: true });
+const UTF16LE = new TextDecoder('utf-16le');
+const UTF16BE = new TextDecoder('utf-16be');
+const BIG5 = new TextDecoder('big5');
+
 /** Buffer → 原始文字（換行未處理）與編碼；二進位檔回傳 { binary: true } */
 function decodeRaw(buf) {
   let encoding = 'utf8';
@@ -125,15 +132,22 @@ function decodeRaw(buf) {
     text = buf.subarray(3).toString('utf8');
   } else if ((buf[0] === 0xff && buf[1] === 0xfe) || (buf[0] === 0xfe && buf[1] === 0xff)) {
     encoding = buf[0] === 0xff ? 'utf-16le' : 'utf-16be';
-    text = new TextDecoder(encoding).decode(buf.subarray(2));
+    text = (encoding === 'utf-16le' ? UTF16LE : UTF16BE).decode(buf.subarray(2));
   } else if (isBinary(buf)) {
     return { binary: true };
+  } else if (typeof isUtf8 === 'function') {
+    if (isUtf8(buf)) {
+      text = buf.toString('utf8');
+    } else {
+      encoding = 'big5';
+      text = BIG5.decode(buf);
+    }
   } else {
     try {
-      text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+      text = UTF8_FATAL.decode(buf);
     } catch {
       encoding = 'big5';
-      text = new TextDecoder('big5').decode(buf);
+      text = BIG5.decode(buf);
     }
   }
   return { text, bom, encoding };

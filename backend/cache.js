@@ -179,8 +179,13 @@ function prune({ dataDir = null, activeRoots = [], maxAgeDays = 30, now = Date.n
     }
   }
 
-  // 2. 清理已移除專案且超過期限的符號索引與 jdt.ls workspace
-  const symKeep = new Set(activeRoots.map((r) => `${sha1Prefix(r, 20)}.json`));
+  // 2. 清理已移除專案且超過期限的符號索引（.json 與 .tri 側車）與 jdt.ls workspace
+  const symKeep = new Set();
+  for (const r of activeRoots) {
+    const h = sha1Prefix(r, 20);
+    symKeep.add(`${h}.json`);
+    symKeep.add(`${h}.tri`);
+  }
   const wsKeep = new Set(activeRoots.map((r) => sha1Prefix(r, 16)));
 
   const pruneStale = (dir, keepSet) => {

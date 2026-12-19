@@ -86,7 +86,10 @@ async function sync(lay, jdk, { log = () => {}, onSpawn, stopped = () => false }
   // mvn 是殼層指令稿，用到的 java 和其他指令也要找得到：把 JDK 和 mvn 所在的資料夾放到 PATH 前面
   const extra = [path.join(jdk.home, 'bin'), path.isAbsolute(cmd) ? path.dirname(cmd) : ''].filter(Boolean);
   const env = { ...process.env, JAVA_HOME: jdk.home, PATH: [...extra, process.env.PATH || ''].filter(Boolean).join(path.delimiter) };
-  const args = ['-B', '-q', 'dependency:build-classpath', '-Dmdep.includeScope=test', `-Dmdep.outputFile=${f.cp}`];
+  // 本機 Maven repository 存在時，優先嘗試離線模式（-o）跳過遠端 metadata 檢查；失敗再退回線上模式
+  const localRepo = path.join(os.homedir(), '.m2', 'repository');
+  const tryOffline = fs.existsSync(localRepo);
+  const baseArgs = ['-B', '-q', 'dependency:build-classpath', '-Dmdep.includeScope=test', `-Dmdep.outputFile=${f.cp}`];
   try { fs.rmSync(f.cp, { force: true }); } catch { /* 沒有 */ }
   const run = async (cwd, a, onLine) => {
     if (stopped()) throw new Error('已停止');
@@ -98,15 +101,26 @@ async function sync(lay, jdk, { log = () => {}, onSpawn, stopped = () => false }
     }
   };
   // 多模組專案的子模組相依其他子模組時，單獨在子模組執行找不到它們（還沒 install 到 ~/.m2）：
-  // 改在最上層執行 -pl 模組 -am compile，其他子模組會先編譯，classpath 指向它們的 target/classes
+  // 改在最上層執行 -T 1C -pl 模組 -am compile，其他子模組會平行先編譯，classpath 指向它們的 target/classes
   const reactor = reactorOf(lay.root);
   const inReactor = reactor !== path.resolve(lay.root);
-  // 子模組先照一般方式試，失敗才改在最上層執行，所以第一次的錯誤訊息不顯示
-  let r = await run(lay.root, args, inReactor ? null : (l) => log(l, 'out'));
+  let r = null;
+  if (tryOffline) {
+    r = await run(lay.root, ['-o', ...baseArgs], inReactor ? null : (l) => log(l, 'out'));
+  }
+  if (!r || r.code !== 0) {
+    // 子模組先照一般方式試，失敗才改在最上層執行，所以第一次的錯誤訊息不顯示
+    if (!stopped()) r = await run(lay.root, baseArgs, inReactor ? null : (l) => log(l, 'out'));
+  }
   if (r.code !== 0 && inReactor && !stopped()) {
     const rel = path.relative(reactor, lay.root).split(path.sep).join('/');
-    log(`  ${rel} 相依同專案的其他模組，改在 ${reactor} 執行（先編譯相依的模組）：-pl ${rel} -am compile`, 'info');
-    r = await run(reactor, [...args.slice(0, 2), '-pl', rel, '-am', 'compile', ...args.slice(2)], (l) => log(l, 'out'));
+    log(`  ${rel} 相依同專案的其他模組，改在 ${reactor} 執行（先編譯相依的模組）：-T 1C -pl ${rel} -am compile`, 'info');
+    if (tryOffline) {
+      r = await run(reactor, ['-o', '-T', '1C', ...baseArgs.slice(0, 2), '-pl', rel, '-am', 'compile', ...baseArgs.slice(2)], null);
+    }
+    if (r.code !== 0 && !stopped()) {
+      r = await run(reactor, ['-T', '1C', ...baseArgs.slice(0, 2), '-pl', rel, '-am', 'compile', ...baseArgs.slice(2)], (l) => log(l, 'out'));
+    }
   }
   if (stopped()) throw new Error('已停止');
   if (r.code !== 0) throw new Error('mvn 取得相依套件失敗（訊息在上方）');

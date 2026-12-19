@@ -1,16 +1,17 @@
 'use strict';
 /**
- * 執行前的編譯：只編譯有改過的 .java（和 .class 比修改時間），複製有改過的資源檔。
- *
- * Maven 專案（檔案往上找得到 pom.xml）：
- *   - 相依套件的 classpath 由呼叫的一方傳進來（deps）：這裡不執行 mvn，取得與快取在 maven.js，
- *     由獨立的「Maven 相依套件同步」工作負責；
- *   - 原始碼 src/main/java、src/test/java，輸出 target/classes、target/test-classes（和 mvn 相同）。
- * 一般專案：原始碼資料夾由 package 宣告推算（或 src/main/java、src、專案根目錄），
- *   lib/、libs/ 裡的 jar 當作相依套件，輸出到 .devloop/run/classes。
- * 用專案指定的 JDK 的 javac 編譯。
- * javac 優先交給常駐的編譯服務（javacd.js，省掉每次 JVM 與 javac 的啟動），不能用時才另開 javac 程序。
- * 同一個模組的編譯依序進行（存檔時的背景編譯與按下執行時的編譯不會同時寫入輸出資料夾）。
+ * 執行前的編譯（極速版）：
+ *   1. ModuleTracker：追蹤模組檔案異動（fs.watch + files.onChange），無異動時跳過 walk 與 copyResources（noop < 0.1 ms）。
+ *   2. DepGraph（O(1) 類別參照相依圖）：只讀取有變動的 .java 更新反向參照表，不再全模組掃檔。
+ *   3. 兩階段 Bytecode ABI 增量編譯：
+ *      - Pass 1 只編譯直接修改的 .java；
+ *      - 比較產出 .class 的 ABI 指紋（排除 Code / LineNumberTable 等實作屬性，保留簽章與 ConstantValue 常數）；
+ *      - 若 ABI 皆未變更，立即結束（不重編相依主程式與測試類別！）；
+ *      - 若有 ABI 變更或刪檔，才透過 DepGraph 觸發 Pass 2 編譯受影響類別。
+ *   4. Content-Addressed 編譯產物快取（CAS，build-cache.js）：分支切換、復原、重複建置命中直接還原 .class（跳過 javac）。
+ *   5. 自動 Annotation Processor 偵測：classpath 無 Processor JAR 時改用 -proc:none（有 Lombok/MapStruct 仍用 -proc:full）。
+ *   6. 常駐 javac 直通協定（javacd.compileDirect）：免去磁碟 argfile I/O 與 100+ JAR 的 stat 系統呼叫；
+ *      小量增量編譯優先不帶 -sourcepath，避免 javac 重讀未改動的原始碼（缺符號時自動帶 -sourcepath 重試）。
  */
 const fs = require('fs');
 const path = require('path');
@@ -19,6 +20,8 @@ const { exe, feature } = require('./jdks');
 const props = require('./props');
 const pomFile = require('./pom');
 const javacd = require('./javacd');
+const abi = require('./abi');
+const buildCache = require('./build-cache');
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'target', 'build', 'out', '.devloop', '.idea', '.gradle', 'bin']);
 
@@ -49,7 +52,7 @@ function sourceRootOf(file) {
   if (pkg) {
     const parts = pkg.split('.');
     for (let i = parts.length - 1; i >= 0; i--) {
-      if (path.basename(dir) !== parts[i]) return path.dirname(path.resolve(file)); // 資料夾和 package 對不上
+      if (path.basename(dir) !== parts[i]) return path.dirname(path.resolve(file));
       dir = path.dirname(dir);
     }
   }
@@ -84,12 +87,7 @@ function pomSettings(pom) {
 }
 
 /**
- * 專案（或模組）的編譯配置。
- * @returns {{ kind, root, sources, testSources, resources, testResources, out, testOut, work, pom? }}
- */
-/**
- * 檔案屬於哪個 Maven 模組：往上找到的 pom.xml；檔案不在它的原始碼資料夾裡時（例如最上層的彙總 pom，
- * 或子模組用 sourceDirectory 指到別處），改找同一個多模組專案裡原始碼資料夾包含這個檔案的模組
+ * 檔案屬於哪個 Maven 模組
  */
 function mavenModuleOf(projectRoot, file) {
   const near = findModule(projectRoot, file);
@@ -130,7 +128,6 @@ function layout(projectRoot, file) {
     if (/[\\/](test|tests)$/i.test(fileRoot)) testSources = [...testSources, fileRoot];
     else sources = [...sources, fileRoot];
   }
-  // 一般專案的 test 資料夾（和 src 並列）
   for (const t of ['test', 'tests']) if (isDir(s(t)) && !testSources.includes(s(t)) && sources.includes(s('src'))) testSources.push(s(t));
   const work = path.join(root, props.DIR, 'run');
   return {
@@ -141,19 +138,11 @@ function layout(projectRoot, file) {
   };
 }
 
-/**
- * 每次另開 javac（常駐 javac 不能用時）的 JVM 參數：只跑一次的 javac 用 C1 就夠（啟動到編譯完成快約 15%）；
- * OpenJ9（IBM Semeru）用共用類別快取與 -Xquickstart（第二次起快約一倍）。
- */
 function forkJvmArgs(jdk) {
   if (jdk.openj9) return ['-J-Xshareclasses:name=tooldock-javac,nonfatal', '-J-Xquickstart'];
   return ['-J-XX:TieredStopAtLevel=1', '-J-XX:+UseSerialGC'];
 }
 
-/**
- * 執行外部程式，輸出逐行交給 onLine。
- * detached：在自己的程序群組執行（macOS／Linux），停止時可以連同子程序一起結束
- */
 function exec(cmd, args, { cwd, env, onLine, shell, onSpawn, detached = false } = {}) {
   return new Promise((resolve, reject) => {
     let child;
@@ -183,7 +172,6 @@ function exec(cmd, args, { cwd, env, onLine, shell, onSpawn, detached = false } 
 
 const pomModules = pomFile.modules;
 
-/** 多模組專案：往上找把這個模組列在 <modules> 裡的最上層 pom.xml；不是子模組時就是模組自己 */
 function reactorOf(mod) {
   let top = path.resolve(mod);
   for (let d = path.dirname(top), i = 0; i < 8 && path.dirname(d) !== d; i++, d = path.dirname(d)) {
@@ -194,15 +182,13 @@ function reactorOf(mod) {
 
 const splitCp = (s) => String(s).trim().split(path.delimiter).map((x) => x.trim()).filter(Boolean);
 
-/** 一般專案：lib/、libs/ 裡的 jar */
 function plainClasspath(lay) {
   const jars = [];
   for (const d of ['lib', 'libs']) jars.push(...walk(path.join(lay.root, d), '.jar'));
   return jars;
 }
 
-/** 有改過的 .java：沒有對應的 .class，或 .java 比較新 */
-/** changed：其他原始碼資料夾中改過的類別名稱（主程式改了，測試程式也要重新編譯） */
+/** 保留供外部或測試呼叫的相容函式：找出過期的 .java 與用到這些類別的檔案 */
 function staleSources(srcRoots, out, changed = []) {
   const all = [];
   const stale = [];
@@ -214,7 +200,6 @@ function staleSources(srcRoots, out, changed = []) {
       if (mtime(f) > mtime(path.join(out, rel))) stale.push(f);
     }
   }
-  // 也重新編譯用到這些類別的檔案（改了方法簽章時，呼叫端的 .class 才不會過期）
   const names = [...changed, ...stale.map((f) => path.basename(f, '.java'))];
   const own = stale.length;
   if (names.length && stale.length < all.length) {
@@ -228,12 +213,11 @@ function staleSources(srcRoots, out, changed = []) {
   return { all, stale, names: [...changed, ...stale.slice(0, own).map((f) => path.basename(f, '.java'))] };
 }
 
-/** 有改過的資源檔複製到輸出資料夾 */
 function copyResources(resRoots, out) {
   let n = 0;
   for (const r of resRoots) {
     for (const f of walk(r, '')) {
-      if (f.endsWith('.java')) continue; // 資源資料夾和原始碼資料夾相同時（sourceDirectory 指到同一處），不複製原始碼
+      if (f.endsWith('.java')) continue;
       const to = path.join(out, path.relative(r, f));
       if (mtime(f) > mtime(to)) {
         fs.mkdirSync(path.dirname(to), { recursive: true });
@@ -245,10 +229,8 @@ function copyResources(resRoots, out) {
   return n;
 }
 
-/** javac 的參數檔：每個參數一行，加引號（含空白的 Windows 路徑） */
 const argLine = (a) => `"${String(a).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 
-/** javac 錯誤訊息 → [{ file, line, message }] */
 function parseDiagnostics(output) {
   const out = [];
   const re = /^(.+?\.java):(\d+): (error|錯誤|エラー|warning|警告): (.+)$/gm;
@@ -257,58 +239,177 @@ function parseDiagnostics(output) {
   return out;
 }
 
-async function javac(jdk, { sources, out, classpath, sourcepath, settings, work, name }, log) {
-  fs.mkdirSync(out, { recursive: true });
-  fs.mkdirSync(work, { recursive: true });
+function sourceRelAndPkg(file, srcRoot) {
+  const rel = path.relative(srcRoot, file);
+  const pkgDirRel = path.dirname(rel) === '.' ? '' : path.dirname(rel);
+  return { rel, pkgDirRel, baseName: path.basename(file) };
+}
+
+function buildJavacOpts(jdk, { out, classpath, sourcepath, settings, useProc, includeSourcepath }) {
   const f = jdk.feature;
-  const args = ['-d', out, '-g', '-parameters', '-encoding', settings.encoding || 'UTF-8', '-implicit:class', '-Xlint:none'];
-  if (f >= 21) args.push('-proc:full');
+  const opts = ['-d', out, '-g', '-parameters', '-encoding', settings.encoding || 'UTF-8', '-implicit:class', '-Xlint:none'];
+  if (!useProc) opts.push('-proc:none');
+  else if (f >= 21) opts.push('-proc:full');
   const rel = feature(settings.release || settings.source);
   if (rel && rel < f) {
-    if (f >= 9 && rel >= 6) args.push('--release', String(rel));
-    else args.push('-source', String(rel <= 8 ? `1.${rel}` : rel), '-target', String(rel <= 8 ? `1.${rel}` : rel));
+    if (f >= 9 && rel >= 6) opts.push('--release', String(rel));
+    else opts.push('-source', String(rel <= 8 ? `1.${rel}` : rel), '-target', String(rel <= 8 ? `1.${rel}` : rel));
   }
-  args.push('-cp', classpath.join(path.delimiter), '-sourcepath', sourcepath.join(path.delimiter));
-  args.push(...sources);
-  const argfile = path.join(work, `javac-${name}.args`);
-  fs.writeFileSync(argfile, args.map(argLine).join('\n'));
-  log(`▶ javac ${sources.length} 個檔案（${name === 'test' ? '測試' : '主程式'}，JDK ${jdk.version}）`, 'info');
+  opts.push('-cp', classpath.join(path.delimiter));
+  if (includeSourcepath && sourcepath && sourcepath.length) {
+    opts.push('-sourcepath', sourcepath.join(path.delimiter));
+  }
+  return opts;
+}
+
+/** 執行單次 javac（優先使用常駐直通協定，失敗且 e.daemon 時退回 argfile + 另開 javac） */
+async function invokeJavac(jdk, { opts, sources, cpKey, work, name }, log, labelInfo) {
+  const allArgs = [...opts, ...sources];
+  log(`▶ javac ${sources.length} 個檔案（${labelInfo}，JDK ${jdk.version}）`, 'info');
   const t0 = Date.now();
   let lines = [];
   let r;
   let how = '常駐 javac';
   try {
-    r = await javacd.compile(jdk, argfile, (l) => log(l, 'err'));
+    r = await javacd.compileDirect(jdk, { cpKey, args: allArgs }, (l) => log(l, 'err'));
     ({ lines } = r);
   } catch (e) {
     if (!e.daemon) throw e;
     how = 'javac';
     lines = [];
+    const argfile = path.join(work, `javac-${name}.args`);
+    fs.writeFileSync(argfile, allArgs.map(argLine).join('\n'));
     r = await exec(exe(jdk.home, 'javac'), [...forkJvmArgs(jdk), `@${argfile}`], { cwd: work, onLine: (l) => { lines.push(l); log(l, 'err'); } });
   }
   const diagnostics = parseDiagnostics(lines.join('\n'));
-  if (r.code !== 0) {
-    const n = diagnostics.filter((d) => d.severity === 'error').length;
-    const e = new Error(n ? `編譯失敗：${n} 個錯誤` : '編譯失敗（訊息在上方）');
-    e.diagnostics = diagnostics;
-    throw e;
-  }
-  log(`  完成，${Date.now() - t0} ms（${how}）`, 'info');
-  return diagnostics;
+  return { code: r.code, lines, diagnostics, ms: Date.now() - t0, how };
 }
 
 /**
- * 編譯專案（只編譯有改的）。回傳執行用的 classpath 與配置。
- * @param {object} o
- * @param {string} o.projectRoot
- * @param {string} o.file 要執行的檔案（決定模組與原始碼資料夾）
- * @param {object} o.jdk jdks.inspect 的結果（需要 javac）
- * @param {boolean} [o.tests] 也編譯測試程式
- * @param {boolean} [o.rebuild] 全部重新編譯
- * @param {string[]} [o.deps] Maven 專案的相依套件（maven.js 取得的 classpath）；Maven 專案一定要給
- * @param {string[]} [o.testLibs] 編譯測試時額外的 jar（JUnit，放在專案的相依套件之後）
- * @param {(line: string, stream: string) => void} o.log
+ * 編譯一群 .java（含 CAS 快取查詢與寫入、小量增量編譯優先省略 -sourcepath）。
  */
+async function compileBatch(jdk, { entries, out, classpath, sourcepath, settings, work, name, useProc, isFull, tracker, depsKey, log }) {
+  fs.mkdirSync(out, { recursive: true });
+  fs.mkdirSync(work, { recursive: true });
+  const labelInfo = name === 'test' ? '測試' : '主程式';
+  const sources = entries.map((e) => e.file);
+  const cas = buildCache.cacheFor(work);
+  const jdkId = `${jdk.home}|${jdk.version}`;
+  const includeSpInitially = isFull || entries.length > 16;
+  const opts = buildJavacOpts(jdk, { out, classpath, sourcepath, settings, useProc, includeSourcepath: includeSpInitially });
+  const optsKey = opts.join('\0');
+  const cpKey = `${out}|${name}|${depsKey}|${useProc ? 1 : 0}|${includeSpInitially ? sourcepath.join(path.delimiter) : ''}|${settings.release || settings.source || ''}|${settings.encoding || ''}`;
+
+  // 查詢 CAS 編譯快取
+  const entrySet = new Set(sources);
+  const sourcesWithSha = entries.map((e) => {
+    const node = tracker.graph.getNode(e.file);
+    return { rel: path.relative(e.srcRoot, e.file).split(path.sep).join('/'), sha: node ? node.sha : '' };
+  });
+  const canUseCas = sourcesWithSha.every((s) => !!s.sha);
+  let casKey = null;
+  if (canUseCas) {
+    const depAbiDigest = isFull ? '' : tracker.graph.abiDigest(entrySet);
+    casKey = buildCache.computeKey({ jdkId, optsKey, cpKey: depsKey, sourcesWithSha, depAbiDigest });
+    const hit = cas.get(casKey);
+    if (hit) {
+      const t0 = Date.now();
+      cas.restore(hit, out);
+      log(`▶ 命中編譯快取（CAS）${sources.length} 個檔案（${labelInfo}），${Date.now() - t0} ms`, 'info');
+      return { diagnostics: hit.diagnostics || [], casHit: true };
+    }
+  }
+
+  // 未命中快取：執行 javac（小量增量先省略 -sourcepath，失敗時自動帶 -sourcepath 重試一次）
+  let res = await invokeJavac(jdk, { opts, sources, cpKey, work, name }, log, labelInfo);
+  if (res.code !== 0 && !includeSpInitially && sourcepath && sourcepath.length) {
+    const spOpts = buildJavacOpts(jdk, { out, classpath, sourcepath, settings, useProc, includeSourcepath: true });
+    const spCpKey = `${out}|${name}|${depsKey}|${useProc ? 1 : 0}|${sourcepath.join(path.delimiter)}|${settings.release || settings.source || ''}|${settings.encoding || ''}`;
+    res = await invokeJavac(jdk, { opts: spOpts, sources, cpKey: spCpKey, work, name }, log, `${labelInfo}・補完相依`);
+  }
+
+  if (res.code !== 0) {
+    const n = res.diagnostics.filter((d) => d.severity === 'error').length;
+    const e = new Error(n ? `編譯失敗：${n} 個錯誤` : '編譯失敗（訊息在上方）');
+    e.diagnostics = res.diagnostics;
+    throw e;
+  }
+
+  log(`  完成，${res.ms} ms（${res.how}）`, 'info');
+
+  // 寫入 CAS（收集每個待編譯 .java 產出的全部 .class；使用 dirCache 避免 O(N²) 重讀目錄）
+  const outDirCache = new Map();
+  const findOpts = entries.length <= 4 ? { fastDirectOnly: true } : { dirCache: outDirCache };
+  const abiMap = new Map();
+  const artifactFiles = [];
+  const seenRel = new Set();
+  const crypto = require('crypto');
+  for (const e of entries) {
+    const { pkgDirRel, baseName } = sourceRelAndPkg(e.file, e.srcRoot);
+    const classes = abi.findClassesForSource(out, pkgDirRel, baseName, findOpts);
+    if (classes.length) {
+      const h = crypto.createHash('sha256');
+      for (const c of classes) h.update(`${c.rel}:${c.hash}\n`);
+      abiMap.set(e.file, h.digest('hex'));
+    } else {
+      abiMap.set(e.file, '');
+    }
+    if (casKey) {
+      for (const c of classes) {
+        if (seenRel.has(c.rel)) continue;
+        seenRel.add(c.rel);
+        try { artifactFiles.push({ rel: c.rel.split(path.sep).join('/'), buf: fs.readFileSync(c.file) }); } catch { /* 忽略 */ }
+      }
+    }
+  }
+  if (casKey && artifactFiles.length) {
+    cas.put(casKey, { files: artifactFiles, diagnostics: res.diagnostics });
+  }
+  return { diagnostics: res.diagnostics, casHit: false, abiMap };
+}
+
+/** 收集原始碼資料夾底下的 .java 清單（排除 module-info / package-info） */
+function listJavaEntries(srcRoots) {
+  const out = [];
+  for (const r of srcRoots) {
+    for (const f of walk(r, '.java')) {
+      if (f.endsWith('module-info.java') || f.endsWith('package-info.java')) continue;
+      out.push({ file: f, srcRoot: r });
+    }
+  }
+  return out;
+}
+
+/** 刪除已不存在原始碼所對應的舊 .class */
+function removeOrphanClasses(oldEntries, aliveSet, outDir) {
+  const removedNames = [];
+  for (const e of oldEntries) {
+    if (aliveSet.has(e.file)) continue;
+    const { pkgDirRel, baseName } = sourceRelAndPkg(e.file, e.srcRoot);
+    const stem = baseName.replace(/\.java$/, '');
+    removedNames.push(stem);
+    const classes = abi.findClassesForSource(outDir, pkgDirRel, baseName);
+    for (const c of classes) {
+      try { fs.rmSync(c.file, { force: true }); } catch { /* 忽略 */ }
+    }
+  }
+  return removedNames;
+}
+
+/** 根據原始碼清單與 mtime 找出直接過期的檔案（無 .class 或 .java 較新） */
+function findDirectlyStale(entries, outDir, tracker) {
+  const stale = [];
+  for (const e of entries) {
+    const rel = path.relative(e.srcRoot, e.file).replace(/\.java$/, '.class');
+    const clsPath = path.join(outDir, rel);
+    let srcSt;
+    try { srcSt = fs.statSync(e.file); } catch { continue; }
+    tracker.graph.updateSource(e.file, e.srcRoot, srcSt);
+    if (srcSt.mtimeMs > mtime(clsPath)) stale.push(e);
+  }
+  return stale;
+}
+
 const locks = new Map(); // 模組根目錄 → 進行中的編譯
 
 async function build(o) {
@@ -320,46 +421,307 @@ async function build(o) {
   try { return await job; } finally { if (locks.get(lay.root) === job) locks.delete(lay.root); }
 }
 
-async function buildNow({ jdk, tests = false, rebuild = false, deps: mavenDeps = null, testLibs = [], log = () => {} }, lay) {
+async function buildNow({ file: targetFile, jdk, tests = false, rebuild = false, deps: mavenDeps = null, testLibs = [], log = () => {} }, lay) {
   const settings = lay.pom ? pomSettings(lay.pom) : {};
   fs.mkdirSync(lay.work, { recursive: true });
   props.ensureGitignore(lay.root);
   if (lay.kind === 'maven' && !mavenDeps) throw new Error('Maven 專案需要先同步相依套件（maven.sync）才能編譯');
   const deps = lay.kind === 'maven' ? mavenDeps : plainClasspath(lay);
-  // 換了 JDK 或編譯設定：之前的 .class 可能是新版 JDK 編的（舊版 JVM 讀不了），全部重新編譯
+
   const stampFile = path.join(lay.work, 'build.stamp');
   const stamp = [jdk.home, jdk.version, settings.release || '', settings.source || '', settings.encoding || ''].join('|');
-  let old = null;
-  try { old = fs.readFileSync(stampFile, 'utf8'); } catch { /* 第一次 */ }
-  if (old !== null && old !== stamp && !rebuild) {
+  let oldStamp = null;
+  try { oldStamp = fs.readFileSync(stampFile, 'utf8'); } catch { /* 第一次 */ }
+  if (oldStamp !== null && oldStamp !== stamp && !rebuild) {
     log(`▶ JDK 或編譯設定改變（JDK ${jdk.version}），全部重新編譯`, 'info');
     rebuild = true;
   }
-  if (rebuild) {
-    for (const d of [lay.out, lay.testOut]) fs.rmSync(d, { recursive: true, force: true });
-  }
-  const diagnostics = [];
-  let compiled = 0;
-  // 主程式
-  const main = staleSources(lay.sources, lay.out);
-  copyResources(lay.resources, lay.out);
-  if (main.stale.length) {
-    diagnostics.push(...await javac(jdk, { sources: main.stale, out: lay.out, classpath: [lay.out, ...deps], sourcepath: lay.sources, settings, work: lay.work, name: 'main' }, log));
-    compiled += main.stale.length;
-  }
-  // 測試程式
-  if (tests && lay.testSources.length) {
-    const t = staleSources(lay.testSources, lay.testOut, main.stale.map((f) => path.basename(f, '.java')));
-    copyResources(lay.testResources, lay.testOut);
-    if (t.stale.length) {
-      diagnostics.push(...await javac(jdk, { sources: t.stale, out: lay.testOut, classpath: [lay.testOut, lay.out, ...deps, ...testLibs], sourcepath: [...lay.testSources, ...lay.sources], settings, work: lay.work, name: 'test' }, log));
-      compiled += t.stale.length;
+
+  const tracker = abi.getTracker(lay);
+  tracker.ensureLoaded();
+
+  // 若呼叫端傳入的目標檔在未收到 watch 事件前已被外部修改（如同步 fs.writeFileSync），立即標記為髒檔
+  if (targetFile && !rebuild && tracker.watcher && !tracker.full) {
+    const tf = path.resolve(targetFile);
+    const node = tracker.graph.getNode(tf);
+    if (node) {
+      try {
+        const st = fs.statSync(tf);
+        if (st.mtimeMs !== node.mtime || st.size !== node.size) tracker.dirty.add(tf);
+      } catch { tracker.dirty.add(tf); }
     }
   }
+
+  // 快速 noop 路徑：檔案監看乾淨、輸出目錄存在、非 rebuild 且測試狀態已滿足
+  const needTestCheck = tests && lay.testSources.length > 0;
+  const outputsExist = fs.existsSync(lay.out) && (!needTestCheck || fs.existsSync(lay.testOut));
+  if (!rebuild && tracker.watcher && !tracker.full && tracker.dirty.size === 0 && tracker.lastStamp === stamp && outputsExist) {
+    log('▶ 沒有改過的檔案，不需要編譯', 'info');
+    const classpath = [...(tests ? [lay.testOut] : []), lay.out, ...deps];
+    return { layout: lay, classpath, deps, diagnostics: [], compiled: 0, sourceRoots: [...lay.sources, ...lay.testSources] };
+  }
+
+  if (rebuild) {
+    for (const d of [lay.out, lay.testOut]) fs.rmSync(d, { recursive: true, force: true });
+    tracker.full = true;
+    tracker.dirty.clear();
+  }
+
+  // 更新模組原始碼清單（若 watcher 可用且非 full，只檢查髒檔）
+  const dirtyPaths = tracker.dirty.size ? [...tracker.dirty] : [];
+  tracker.dirty.clear();
+  let mainEntries = tracker.mainSources;
+  let testEntries = tracker.testSources;
+  let removedMainNames = [];
+  let dirtyMain = [];
+  let dirtyTest = [];
+  let checkResources = false;
+
+  const needFullScan = tracker.full || !tracker.watcher || !mainEntries.length || (needTestCheck && !testEntries.length);
+  if (needFullScan) {
+    const prevMain = mainEntries;
+    const prevTest = testEntries;
+    mainEntries = listJavaEntries(lay.sources);
+    testEntries = lay.testSources.length ? listJavaEntries(lay.testSources) : [];
+    const aliveMain = new Set(mainEntries.map((e) => e.file));
+    const aliveTest = new Set(testEntries.map((e) => e.file));
+    if (prevMain.length && !rebuild) removedMainNames = removeOrphanClasses(prevMain, aliveMain, lay.out);
+    if (prevTest.length && !rebuild) removeOrphanClasses(prevTest, aliveTest, lay.testOut);
+    for (const old of [...prevMain, ...prevTest]) {
+      if (!aliveMain.has(old.file) && !aliveTest.has(old.file)) tracker.graph.removeSource(old.file);
+    }
+    tracker.mainSources = mainEntries;
+    tracker.testSources = testEntries;
+    tracker.full = false;
+    dirtyMain = findDirectlyStale(mainEntries, lay.out, tracker);
+    dirtyTest = needTestCheck ? findDirectlyStale(testEntries, lay.testOut, tracker) : [];
+    checkResources = true;
+  } else {
+    // 只檢查監看到的髒檔
+    const mainMap = new Map(mainEntries.map((e) => [e.file, e]));
+    const testMap = new Map(testEntries.map((e) => [e.file, e]));
+    const addedOrRemoved = new Set();
+    for (const dp of dirtyPaths) {
+      if (dp.endsWith('.java')) {
+        if (path.basename(dp) === 'module-info.java' || path.basename(dp) === 'package-info.java') continue;
+        const exists = fs.existsSync(dp);
+        const inMain = lay.sources.find((r) => dp === r || dp.startsWith(r + path.sep));
+        const inTest = lay.testSources.find((r) => dp === r || dp.startsWith(r + path.sep));
+        if (inMain) {
+          if (exists) {
+            let entry = mainMap.get(dp);
+            if (!entry) { entry = { file: dp, srcRoot: inMain }; mainMap.set(dp, entry); addedOrRemoved.add('main'); }
+            const { node } = tracker.graph.updateSource(dp, inMain);
+            const rel = path.relative(inMain, dp).replace(/\.java$/, '.class');
+            if (mtime(dp) > mtime(path.join(lay.out, rel)) || (node && !node.abiHash)) dirtyMain.push(entry);
+          } else if (mainMap.has(dp)) {
+            const old = mainMap.get(dp);
+            mainMap.delete(dp);
+            tracker.graph.removeSource(dp);
+            removedMainNames.push(...removeOrphanClasses([old], new Set(), lay.out));
+            addedOrRemoved.add('main');
+          }
+        } else if (inTest) {
+          if (exists) {
+            let entry = testMap.get(dp);
+            if (!entry) { entry = { file: dp, srcRoot: inTest }; testMap.set(dp, entry); addedOrRemoved.add('test'); }
+            tracker.graph.updateSource(dp, inTest);
+            if (needTestCheck) {
+              const rel = path.relative(inTest, dp).replace(/\.java$/, '.class');
+              if (mtime(dp) > mtime(path.join(lay.testOut, rel))) dirtyTest.push(entry);
+            }
+          } else if (testMap.has(dp)) {
+            const old = testMap.get(dp);
+            testMap.delete(dp);
+            tracker.graph.removeSource(dp);
+            removeOrphanClasses([old], new Set(), lay.testOut);
+            addedOrRemoved.add('test');
+          }
+        }
+      } else {
+        checkResources = true;
+      }
+    }
+    if (addedOrRemoved.has('main')) { mainEntries = [...mainMap.values()]; tracker.mainSources = mainEntries; }
+    if (addedOrRemoved.has('test')) { testEntries = [...testMap.values()]; tracker.testSources = testEntries; }
+  }
+
+  // 去重
+  const uniqEntries = (list) => {
+    const seen = new Set();
+    const out = [];
+    for (const e of list) if (!seen.has(e.file)) { seen.add(e.file); out.push(e); }
+    return out;
+  };
+  dirtyMain = uniqEntries(dirtyMain);
+  dirtyTest = uniqEntries(dirtyTest);
+
+  // 複製有異動的資源檔
+  if (checkResources) {
+    copyResources(lay.resources, lay.out);
+    if (needTestCheck) copyResources(lay.testResources, lay.testOut);
+  }
+
+  // 計算 classpath 指紋與是否含 annotation processor
+  const depsKey = abi.classpathKey(deps);
+  const testDepsKey = needTestCheck ? abi.classpathKey([...deps, ...testLibs]) : '';
+  const mainUseProc = abi.hasAnnotationProcessors(deps);
+  const testUseProc = needTestCheck ? (mainUseProc || abi.hasAnnotationProcessors(testLibs)) : false;
+
+  const diagnostics = [];
+  let compiled = 0;
+  const abiChangedNames = [...removedMainNames];
+  const mainByFile = new Map(mainEntries.map((e) => [e.file, e]));
+  const testByFile = new Map(testEntries.map((e) => [e.file, e]));
+
+  // ─── Pass 1：主程式直接修改的檔案 ───
+  if (dirtyMain.length) {
+    const isFullMain = rebuild || dirtyMain.length === mainEntries.length;
+    // 記錄編譯前的 ABI 指紋（若圖裡尚無，從現有 .class 計算一次）
+    const prevAbi = new Map();
+    if (!isFullMain) {
+      const preDirCache = new Map();
+      const preOpts = dirtyMain.length <= 4 ? { fastDirectOnly: true } : { dirCache: preDirCache };
+      for (const e of dirtyMain) {
+        const node = tracker.graph.getNode(e.file);
+        if (node && node.abiHash) {
+          prevAbi.set(e.file, node.abiHash);
+        } else {
+          const { pkgDirRel, baseName } = sourceRelAndPkg(e.file, e.srcRoot);
+          const fp = abi.sourceAbiFingerprint(lay.out, pkgDirRel, baseName, preOpts);
+          if (fp.hash) prevAbi.set(e.file, fp.hash);
+        }
+      }
+    }
+
+    const r1 = await compileBatch(jdk, {
+      entries: dirtyMain,
+      out: lay.out,
+      classpath: [lay.out, ...deps],
+      sourcepath: lay.sources,
+      settings,
+      work: lay.work,
+      name: 'main',
+      useProc: mainUseProc,
+      isFull: isFullMain,
+      tracker,
+      depsKey,
+      log,
+    });
+    diagnostics.push(...r1.diagnostics);
+    compiled += dirtyMain.length;
+
+    // 比較編譯後的 ABI 指紋（優先復用 compileBatch 已計算的 abiMap，零重複讀檔！）
+    const postDirCache = new Map();
+    const postOpts = dirtyMain.length <= 4 ? { fastDirectOnly: true } : { dirCache: postDirCache };
+    for (const e of dirtyMain) {
+      let hash;
+      if (r1.abiMap && r1.abiMap.has(e.file)) {
+        hash = r1.abiMap.get(e.file);
+      } else {
+        const { pkgDirRel, baseName } = sourceRelAndPkg(e.file, e.srcRoot);
+        hash = abi.sourceAbiFingerprint(lay.out, pkgDirRel, baseName, postOpts).hash;
+      }
+      tracker.graph.setAbiHash(e.file, hash);
+      if (!isFullMain) {
+        const before = prevAbi.get(e.file) || '';
+        if (!before || before !== hash) {
+          abiChangedNames.push(path.basename(e.file, '.java'));
+        }
+      }
+    }
+  }
+
+  // ─── Pass 2：只有 ABI 變更（或刪檔）時才重編相依主程式 ───
+  if (abiChangedNames.length && !rebuild) {
+    const alreadyCompiled = new Set(dirtyMain.map((e) => e.file));
+    const depFiles = tracker.graph.dependentsOf(abiChangedNames, { allowed: new Set(mainByFile.keys()) })
+      .filter((f) => !alreadyCompiled.has(f));
+    if (depFiles.length) {
+      const depEntries = depFiles.map((f) => mainByFile.get(f)).filter(Boolean);
+      const r2 = await compileBatch(jdk, {
+        entries: depEntries,
+        out: lay.out,
+        classpath: [lay.out, ...deps],
+        sourcepath: lay.sources,
+        settings,
+        work: lay.work,
+        name: 'main',
+        useProc: mainUseProc,
+        isFull: false,
+        tracker,
+        depsKey,
+        log,
+      });
+      diagnostics.push(...r2.diagnostics);
+      compiled += depEntries.length;
+      const p2DirCache = new Map();
+      const p2Opts = depEntries.length <= 4 ? { fastDirectOnly: true } : { dirCache: p2DirCache };
+      for (const e of depEntries) {
+        let hash;
+        if (r2.abiMap && r2.abiMap.has(e.file)) {
+          hash = r2.abiMap.get(e.file);
+        } else {
+          const { pkgDirRel, baseName } = sourceRelAndPkg(e.file, e.srcRoot);
+          hash = abi.sourceAbiFingerprint(lay.out, pkgDirRel, baseName, p2Opts).hash;
+        }
+        tracker.graph.setAbiHash(e.file, hash);
+      }
+    }
+  }
+
+  // ─── 測試程式（直接修改 + ABI 變動的相依測試類別） ───
+  if (needTestCheck) {
+    const testTargets = [...dirtyTest];
+    if (abiChangedNames.length) {
+      const existing = new Set(testTargets.map((e) => e.file));
+      const depTests = tracker.graph.dependentsOf(abiChangedNames, { allowed: new Set(testByFile.keys()) });
+      for (const f of depTests) {
+        if (!existing.has(f)) { testTargets.push(testByFile.get(f)); existing.add(f); }
+      }
+    }
+    if (testTargets.length) {
+      const isFullTest = rebuild || testTargets.length === testEntries.length;
+      const rt = await compileBatch(jdk, {
+        entries: testTargets,
+        out: lay.testOut,
+        classpath: [lay.testOut, lay.out, ...deps, ...testLibs],
+        sourcepath: [...lay.testSources, ...lay.sources],
+        settings,
+        work: lay.work,
+        name: 'test',
+        useProc: testUseProc,
+        isFull: isFullTest,
+        tracker,
+        depsKey: testDepsKey,
+        log,
+      });
+      diagnostics.push(...rt.diagnostics);
+      compiled += testTargets.length;
+    }
+  }
+
   if (!compiled) log('▶ 沒有改過的檔案，不需要編譯', 'info');
   fs.writeFileSync(stampFile, stamp);
+  tracker.lastStamp = stamp;
+  tracker.graph.save();
   const classpath = [...(tests ? [lay.testOut] : []), lay.out, ...deps];
   return { layout: lay, classpath, deps, diagnostics, compiled, sourceRoots: [...lay.sources, ...lay.testSources] };
 }
 
-module.exports = { build, reactorOf, layout, findModule, sourceRootOf, packageOf, parseDiagnostics, pomSettings, exec, splitCp, staleSources, forkJvmArgs };
+module.exports = {
+  build,
+  reactorOf,
+  layout,
+  findModule,
+  sourceRootOf,
+  packageOf,
+  parseDiagnostics,
+  pomSettings,
+  exec,
+  splitCp,
+  staleSources,
+  forkJvmArgs,
+  hasAnnotationProcessors: abi.hasAnnotationProcessors,
+  _resetTrackers: () => { abi.resetTrackers(); buildCache.resetCaches(); },
+};

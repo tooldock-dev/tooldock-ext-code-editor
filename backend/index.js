@@ -242,7 +242,7 @@ function precompileSoon(root, file) {
       const r = await javaBuild.build({ projectRoot: root, file, jdk, tests, deps, testLibs: [JUNIT_JAR] });
       if (r.compiled) ctx.ui.emit('javaPrecompiled', { file, compiled: r.compiled });
     } catch { /* 按下執行時再顯示錯誤 */ }
-  }, 400);
+  }, 120);
   if (t.unref) t.unref();
   precompile.timers.set(lay.root, t);
 }
@@ -252,7 +252,8 @@ function precompileSoon(root, file) {
 exports.activate = (context) => {
   ctx = context;
   const h = (name, fn) => ctx.ui.handle(name, fn);
-  symbols.configure({ dataDir: ctx.paths && ctx.paths.data, watch: true });
+  const cacheMB = Math.max(0, Number(setting('searchCacheMB', 128)) || 0);
+  symbols.configure({ dataDir: ctx.paths && ctx.paths.data, watch: true, searchCacheBytes: cacheMB * 1024 * 1024 });
   if (ctx.paths && ctx.paths.data) {
     javacd.configure({ dir: path.join(ctx.paths.data, 'javacd') });
     jdks.configure({ managedDir: path.join(ctx.paths.data, 'jdks') });
@@ -283,7 +284,21 @@ exports.activate = (context) => {
       prewarmJavacd: async () => {
         if (!hasJavaFiles(root)) return;
         const jdk = await projectJdk(root).catch(() => null);
-        if (jdk) await javacd.prewarm(jdk).catch(() => {});
+        if (!jdk) return;
+        await javacd.prewarm(jdk).catch(() => {});
+        // 若模組已執行過且 Maven 快取就緒，背景預編任何過期檔，讓首次按 ▶ 零編譯等待
+        const pom = path.join(root, 'pom.xml');
+        if (fs.existsSync(pom)) {
+          try {
+            const lay = javaBuild.layout(root, pom);
+            if (fs.existsSync(path.join(lay.work, 'build.stamp'))) {
+              const st = javaMaven.status(lay);
+              if (st.ready) {
+                await javaBuild.build({ projectRoot: root, file: pom, jdk, deps: st.deps, testLibs: [JUNIT_JAR] }).catch(() => {});
+              }
+            }
+          } catch { /* 忽略背景預熱錯誤 */ }
+        }
       },
     });
   };
@@ -524,7 +539,14 @@ exports.activate = (context) => {
   h('javaRun', ({ id, file, kind, className, method, debug, rebuild }) => {
     if (!/^[\w$.]+$/.test(String(className || ''))) throw new Error('類別名稱不正確');
     if (method && !/^[\w$]+$/.test(String(method))) throw new Error('方法名稱不正確');
-    return runner.start({ root: project(id).root, file, kind: kind === 'test' ? 'test' : 'main', className, method: method || '', debug: !!debug, rebuild: !!rebuild });
+    const root = project(id).root;
+    // 清除尚未觸發的預編譯計時器，避免重複觸發編譯
+    try {
+      const lay = javaBuild.layout(root, file);
+      const t = precompile.timers.get(lay.root);
+      if (t) { clearTimeout(t); precompile.timers.delete(lay.root); }
+    } catch { /* 忽略 */ }
+    return runner.start({ root, file, kind: kind === 'test' ? 'test' : 'main', className, method: method || '', debug: !!debug, rebuild: !!rebuild });
   });
   h('javaAttach', ({ id, host, port, reattach }) => {
     const root = project(id).root;
@@ -831,10 +853,10 @@ exports.activate = (context) => {
 
   // 跨檔案搜尋與取代
   // stream：畫面給的這次搜尋代號，有的話邊搜尋邊以 searchProgress 事件送出結果
+  // 同時啟用 Trigram 倒排索引於字面與 Regex 查詢，並享有記憶體內容快取
   h('search', async ({ id, useIgnore, stream, ...opts }) => {
     const root = project(id).root;
-    // 字詞索引（和跳到定義共用，範圍固定套用搜尋排除；索引外的檔案照常讀取）
-    const index = setting('searchIndex', true) !== false && !opts.regex ? await symbols.wordFilter(root, searchScope(true)) : null;
+    const index = setting('searchIndex', true) !== false ? await symbols.wordFilter(root, searchScope(true)) : null;
     return search.search(root, opts, searchScope(useIgnore !== false),
       stream ? (p) => ctx.ui.emit('searchProgress', { stream, ...p }) : null, index);
   });
@@ -915,7 +937,13 @@ exports.activate = (context) => {
     ctx.commands.register('codeEditor.keybindings', () => toView('keybindings')),
     ctx.commands.register('codeEditor.openTerminal', () => toView('openTerminal')),
     ctx.commands.register('codeEditor.lspManager', () => toView('lspManager')),
-    ctx.settings.onDidChange((key) => ctx.ui.emit('settingsChanged', { key, settings: ctx.settings.all() })),
+    ctx.settings.onDidChange((key) => {
+      if (key === 'codeEditor.searchCacheMB') {
+        const mb = Math.max(0, Number(setting('searchCacheMB', 128)) || 0);
+        symbols.configure({ searchCacheBytes: mb * 1024 * 1024 });
+      }
+      ctx.ui.emit('settingsChanged', { key, settings: ctx.settings.all() });
+    }),
   );
 };
 
@@ -938,6 +966,7 @@ exports.deactivate = () => {
   for (const t of precompile.timers.values()) clearTimeout(t);
   precompile.timers.clear();
   javacd.stopAll();
+  if (javaBuild._resetTrackers) javaBuild._resetTrackers();
   search.cancel();
   symbols.close();
 };

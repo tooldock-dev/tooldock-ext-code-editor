@@ -3,10 +3,12 @@
  * 跨檔案搜尋與取代。
  * 搜尋：走過專案檔案（套用檔案樹的排除清單與包含／排除樣式），跳過二進位與過大的檔案，
  * 以和編輯器相同的方式解碼（換行統一成 LF），所以位置可以直接對應到編輯器的內容。
- * 索引：傳入 opts.index（symbols.wordFilter 的結果）時，字詞袋確定不含查詢字詞的檔案不讀（規則運算式不適用）；
- *   索引的範圍和這次搜尋相同時，直接用索引的檔案清單，不再走一次資料夾。
- * 平行處理：候選檔案夠多時，交給 worker threads（search-worker.js）同步讀檔與比對，每個 worker 一次一批；
- *   worker 不能用時（建立失敗、當掉）改回主執行緒的非同步讀檔。
+ * 索引：傳入 opts.index（symbols.wordFilter 的結果）時：
+ *   - 範圍相同且支援 Trigram／CJK Bigram 倒排索引時，直接查詢候選檔案（含字面、片語、中文與 Regex！）；
+ *   - 1–2 字元查詢或未建 Trigram 時，退回字詞袋（wordNeedles）篩選；
+ *   - 命中記憶體內容快取（getContent）時直接於主執行緒用 findLiteralInText／findInText 比對（零 syscall）。
+ * 平行處理：未命中記憶體快取的候選檔案夠多時，交給 worker threads（search-worker.js）同步讀檔與比對；
+ *   worker 不能用時改回主執行緒的非同步讀檔。
  * 取代：重新讀檔，確認每一處的原文還和搜尋時一樣才寫入，並保留換行字元與 BOM。
  */
 const fs = require('fs');
@@ -15,7 +17,7 @@ const path = require('path');
 const C = require('../ui/code-core');
 const files = require('./files');
 const { Ignorer, scopeOf, scopeKey } = require('./ignore');
-const { searchFileAsync, MAX_FILE } = require('./search-scan');
+const { searchFileAsync, findMatches, makeLiteral, MAX_FILE } = require('./search-scan');
 
 const MAX_MATCHES = 20000; // 全部檔案合計最多列出的筆數
 const MAX_SEARCH_FILES = 100000;
@@ -104,14 +106,7 @@ function runChunk(wk, msg) {
 /* ───────────── 搜尋 ───────────── */
 
 /**
- * 搜尋專案：opts = { query, regex, caseSens, word, dir（限定資料夾，相對路徑）, maxDepth（限制層數，0 不限、1 單層）, include, exclude, skip（不搜尋的相對路徑，例如已在編輯器開啟的檔案）, only（只搜尋這些相對路徑） }
- * scopeArg：檔案樹排除清單字串，或 { exclude, patterns（搜尋排除）, gitignore }（見 ignore.js）。
- * 回傳的 hidden 是 skip 裡落在排除範圍內的路徑（畫面據此不搜尋這些已開啟的分頁），ignored 是被搜尋排除或 .gitignore 略過的項目數。
- * 新的搜尋開始時，還在跑的舊搜尋會停止並回傳 { canceled: true }。
- *
- * onProgress：有傳入時逐步回報。一開始先回報一次 { files: [], hidden }，之後大約每 tuning.progressMs 回報新找到的
- * { files, total, searched }；最後的回傳值只含還沒回報過的 files，並設 streamed: true（畫面要自己累加）。
- * 回傳的 files 依檔案清單順序排列；逐步回報時則依讀完的先後。
+ * 搜尋專案：opts = { query, regex, caseSens, word, dir（限定資料夾，相對路徑）, maxDepth（限制層數，0 不限、1 單層）, include, exclude, skip（不搜尋的相對路徑）, only（只搜尋這些相對路徑） }
  */
 async function search(root, opts, scopeArg, onProgress = null, index = null) {
   const scope = scopeOf(scopeArg);
@@ -121,6 +116,8 @@ async function search(root, opts, scopeArg, onProgress = null, index = null) {
   try { re = C.searchRegex(opts); } catch (err) { throw new Error(`規則運算式有誤：${err.message}`); }
   if (!re) return { files: [], total: 0, searched: 0, skipped: {}, truncated: false, hidden: [], ignored: 0 };
   const groups = !!opts.regex;
+  const literal = makeLiteral(opts);
+  const workerLit = literal ? { query: literal.query, caseSens: literal.caseSens, word: literal.word } : null;
   const dirNorm = C.normalizeSearchDir(opts.dir);
   if (dirNorm === null) throw new Error('搜尋資料夾必須在專案內');
   const maxDepth = C.normalizeSearchDepth(opts.maxDepth);
@@ -146,36 +143,72 @@ async function search(root, opts, scopeArg, onProgress = null, index = null) {
   const inScope = C.dirDepthFilter(startDir, maxDepth);
   const hidden = Array.isArray(opts.only) ? [] : [...skipSet].filter((rel) => typeof rel === 'string'
     && (rel.split('/').some(skipName) || (ignore && ignore.pathIgnored(rel, false))));
-  let list;
+
+  let list = null;
   let tooMany = false;
   let ignored = 0;
-  // 走訪得到的清單：listFiles 不進入符號連結的資料夾，所以只有本身是符號連結的檔案要檢查是否指到專案外面；
-  // 畫面給的 only 全部都要檢查。已知限制：列出之後、讀檔之前若有人把一般檔案換成指到外面的符號連結，
-  // 仍會讀到外面（需本機有人刻意操作；本機編輯器可接受，換取每個檔案省一次 realpath）。
   let links = null;
   let fromIndex = false;
-  if (Array.isArray(opts.only)) list = opts.only.filter((r) => typeof r === 'string');
-  else if (startDir && (startDir.split('/').some(skipName) || (ignore && ignore.pathIgnored(startDir, true)))) {
+  let pruned = 0;
+  let usedTri = false;
+  let needles = null;
+
+  if (Array.isArray(opts.only)) {
+    list = opts.only.filter((r) => typeof r === 'string');
+  } else if (startDir && (startDir.split('/').some(skipName) || (ignore && ignore.pathIgnored(startDir, true)))) {
     list = [];
     ignored = 1;
   } else if (index && index.list && index.key === scopeKey(scope)) {
-    // 索引的範圍和這次搜尋相同（而且剛更新過）：用它的檔案清單，不再走一次資料夾；
-    // 若索引本身被截斷且有指定子資料夾，改走指定資料夾以免漏掉
-    const il = index.list();
-    if (!startDir || !il.truncated) {
-      ({ files: list, truncated: tooMany, ignored, links } = il);
-      fromIndex = true;
-    } else {
-      ({ files: list, truncated: tooMany, ignored, links } = files.listFiles(root, excludeSetting, MAX_SEARCH_FILES, { ignore, start: startDir, maxDepth }));
+    // 優先使用 Trigram／CJK Bigram 倒排索引直接取得候選集合（跳過走訪整份檔案清單）
+    let il = null;
+    if (!startDir && index.queryCandidates) {
+      const tc = index.queryCandidates({ query: opts.query, regex: !!opts.regex });
+      if (tc) {
+        list = tc.rels;
+        links = tc.links;
+        tooMany = tc.truncated;
+        ignored = tc.ignored;
+        pruned = tc.pruned;
+        fromIndex = true;
+        usedTri = true;
+      }
     }
-  } else ({ files: list, truncated: tooMany, ignored, links } = files.listFiles(root, excludeSetting, MAX_SEARCH_FILES, { ignore, start: startDir, maxDepth }));
-  const needles = index ? C.wordNeedles(opts) : null;
-  let pruned = 0; // 索引確定不符合、沒有讀的檔案數
+    if (!usedTri) {
+      il = index.list();
+      if (!startDir || !il.truncated) {
+        if (startDir && index.queryCandidates) {
+          const tc = index.queryCandidates({ query: opts.query, regex: !!opts.regex });
+          if (tc) {
+            list = tc.rels;
+            links = tc.links;
+            tooMany = tc.truncated;
+            ignored = tc.ignored;
+            pruned = tc.pruned;
+            fromIndex = true;
+            usedTri = true;
+          }
+        }
+        if (!usedTri) {
+          ({ files: list, truncated: tooMany, ignored, links } = il);
+          fromIndex = true;
+        }
+      } else {
+        ({ files: list, truncated: tooMany, ignored, links } = files.listFiles(root, excludeSetting, MAX_SEARCH_FILES, { ignore, start: startDir, maxDepth }));
+      }
+    }
+  } else {
+    ({ files: list, truncated: tooMany, ignored, links } = files.listFiles(root, excludeSetting, MAX_SEARCH_FILES, { ignore, start: startDir, maxDepth }));
+  }
+
+  // 未走 Trigram 時（如 1–2 字元查詢），仍使用 wordBlob 預篩
+  if (!usedTri && index) needles = C.wordNeedles(opts);
   const skipped = { binary: 0, large: 0 };
   const live = () => token === current;
 
-  // 1. 挑出要讀的檔案（在主執行緒，很快）
-  const cand = []; // [序號, 相對路徑, 絕對路徑]
+  // 1. 挑出要讀／要比對的檔案（區分記憶體快取命中與磁碟讀取）
+  const memCand = []; // [序號, 相對路徑, 絕對路徑, cached]
+  const diskCand = []; // [序號, 相對路徑, 絕對路徑]
+  const canUseMem = !opts.only && fromIndex && index && typeof index.getContent === 'function';
   for (let i = 0; i < list.length; i++) {
     if (i % 5000 === 4999) { await tick(); if (!live()) return { canceled: true }; }
     const rel = list[i];
@@ -184,18 +217,25 @@ async function search(root, opts, scopeArg, onProgress = null, index = null) {
     if (needles && !C.blobMayMatch(index.get(rel), needles)) { pruned++; continue; }
     let abs;
     try { abs = links && !links.has(rel) ? path.join(root, rel) : resolve(rel); } catch { continue; }
-    cand.push([i, rel, abs]);
+    if (canUseMem) {
+      const cached = index.getContent(rel);
+      if (cached) {
+        memCand.push([i, rel, abs, cached]);
+        continue;
+      }
+    }
+    diskCand.push([i, rel, abs]);
   }
 
-  // 2. 讀檔與比對：結果依讀完的先後交給 take
+  // 2. 讀檔與比對：結果依完成的先後交給 take
   const out = [];
   let total = 0;
   let searched = 0;
   let truncated = false;
   let stop = false;
-  let sent = 0; // out 裡已經回報過的數量
+  let sent = 0;
   let lastFlush = Date.now();
-  const strip = ({ i, ...f }) => f; // i 只用來排序，不送出
+  const strip = ({ i, ...f }) => f;
   const flush = () => {
     lastFlush = Date.now();
     if (!onProgress || !live() || sent === out.length) return;
@@ -220,58 +260,86 @@ async function search(root, opts, scopeArg, onProgress = null, index = null) {
     if (Date.now() - lastFlush >= tuning.progressMs) flush();
   };
 
-  let next = 0;
-  // 主執行緒：非同步讀檔（worker 不能用、候選檔案很少時）
-  const local = async () => {
-    while (!stop) {
-      if (!live()) { stop = true; return; }
-      const k = next++;
-      if (k >= cand.length) return;
-      if (k % 40 === 39) await tick(); // 都在快取時讀檔也很快完成，定期讓出給其他工作
-      let r;
-      try { r = await searchFileAsync(cand[k][2], re, groups, Math.max(1, MAX_MATCHES - total)); } catch { continue; }
-      if (stop || !live()) return;
-      take(cand[k], r);
+  // 2a. 記憶體快取命中：直接主執行緒比對（零 syscall、零 worker IPC）
+  if (memCand.length) {
+    for (let k = 0; k < memCand.length; k++) {
+      if (stop) break;
+      if (k % 200 === 199) { await tick(); if (!live()) return { canceled: true }; }
+      const c = memCand[k];
+      const cached = c[3];
+      const r = findMatches(cached.text, re, groups, Math.max(1, MAX_MATCHES - total), literal);
+      take(c, { ...r, mtime: cached.mtime, readOnly: cached.readOnly || '' });
     }
-  };
-  const ws = cand.length >= tuning.minWorkerFiles ? workers() : null;
-  if (ws && ws.length) {
-    // 每批的大小：讓每個 worker 大約分到 8 批，方便平均分配與中途停止
-    const size = Math.max(4, Math.min(64, Math.ceil(cand.length / (ws.length * 8))));
-    const msg = { source: re.source, flags: re.flags, groups };
-    const drive = async (wk) => {
+  }
+
+  // 2b. 未命中快取：走 worker threads 或主執行緒非同步讀檔
+  if (!stop && diskCand.length) {
+    const canPopulate = fromIndex && index && typeof index.putContent === 'function';
+    let next = 0;
+    const local = async () => {
       while (!stop) {
         if (!live()) { stop = true; return; }
-        const from = next;
-        if (from >= cand.length) return;
-        next = Math.min(cand.length, from + size);
-        const batch = cand.slice(from, next);
-        let res;
-        try {
-          res = await runChunk(wk, { ...msg, limit: Math.max(1, MAX_MATCHES - total), items: batch.map((c, k) => [k, c[2]]) });
-        } catch {
-          // worker 當掉：這一批改在主執行緒處理，這個 worker 不再使用（剩下的由其他 worker 或最後的主執行緒處理），之後的搜尋不用 worker
-          pool.broken = true;
-          for (const c of batch) {
-            if (stop || !live()) return;
-            let r;
-            try { r = await searchFileAsync(c[2], re, groups, Math.max(1, MAX_MATCHES - total)); } catch { continue; }
-            take(c, r);
-          }
-          return;
+        const k = next++;
+        if (k >= diskCand.length) return;
+        if (k % 40 === 39) await tick();
+        let r;
+        try { r = await searchFileAsync(diskCand[k][2], re, groups, Math.max(1, MAX_MATCHES - total), literal, canPopulate); } catch { continue; }
+        if (stop || !live()) return;
+        if (canPopulate && r && typeof r.text === 'string') {
+          index.putContent(diskCand[k][1], { text: r.text, mtime: r.mtime, readOnly: r.readOnly });
+          delete r.text;
         }
-        if (!live()) { stop = true; return; }
-        for (const [k, r] of res) take(batch[k], r);
+        take(diskCand[k], r);
       }
     };
-    await Promise.all(ws.map(drive));
-    idleSoon();
-    if (!stop && live() && next < cand.length) await Promise.all(Array.from({ length: CONCURRENCY }, local));
-  } else {
-    await Promise.all(Array.from({ length: CONCURRENCY }, local));
+    const ws = diskCand.length >= tuning.minWorkerFiles ? workers() : null;
+    if (ws && ws.length) {
+      const size = Math.max(4, Math.min(64, Math.ceil(diskCand.length / (ws.length * 8))));
+      const msg = { source: re.source, flags: re.flags, groups, literal: workerLit, wantText: canPopulate };
+      const drive = async (wk) => {
+        while (!stop) {
+          if (!live()) { stop = true; return; }
+          const from = next;
+          if (from >= diskCand.length) return;
+          next = Math.min(diskCand.length, from + size);
+          const batch = diskCand.slice(from, next);
+          let res;
+          try {
+            res = await runChunk(wk, { ...msg, limit: Math.max(1, MAX_MATCHES - total), items: batch.map((c, k) => [k, c[2]]) });
+          } catch {
+            pool.broken = true;
+            for (const c of batch) {
+              if (stop || !live()) return;
+              let r;
+              try { r = await searchFileAsync(c[2], re, groups, Math.max(1, MAX_MATCHES - total), literal, canPopulate); } catch { continue; }
+              if (canPopulate && r && typeof r.text === 'string') {
+                index.putContent(c[1], { text: r.text, mtime: r.mtime, readOnly: r.readOnly });
+                delete r.text;
+              }
+              take(c, r);
+            }
+            return;
+          }
+          if (!live()) { stop = true; return; }
+          for (const [k, r] of res) {
+            if (canPopulate && r && typeof r.text === 'string') {
+              index.putContent(batch[k][1], { text: r.text, mtime: r.mtime, readOnly: r.readOnly });
+              delete r.text;
+            }
+            take(batch[k], r);
+          }
+        }
+      };
+      await Promise.all(ws.map(drive));
+      idleSoon();
+      if (!stop && live() && next < diskCand.length) await Promise.all(Array.from({ length: CONCURRENCY }, local));
+    } else {
+      await Promise.all(Array.from({ length: CONCURRENCY }, local));
+    }
   }
+
   if (!live()) return { canceled: true };
-  const extra = { skipped, truncated, tooMany, hidden, ignored, pruned, indexed: !!needles, fromIndex };
+  const extra = { skipped, truncated, tooMany, hidden, ignored, pruned, indexed: usedTri || !!needles, fromIndex };
   if (onProgress) {
     return { files: out.slice(sent).map(strip), streamed: true, total, searched, ...extra };
   }

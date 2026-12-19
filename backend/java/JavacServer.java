@@ -22,13 +22,12 @@ import javax.tools.ToolProvider;
  *
  * 協定（UTF-8，一行一個）：
  *   啟動後輸出 \u0001READY（沒有編譯器時 \u0001NOJAVAC）；
- *   每收到一行參數檔（javac @argfile 的格式：每行一個參數，以雙引號包住，\\ 與 \" 跳脫）的路徑就編譯一次，
+ *   1. 傳統模式：收到一行參數檔（javac @argfile 的格式）的路徑就編譯一次；
+ *   2. 直通模式：收到以 \u0002 開頭的一行：\u0002<cpKey>\t<arg1>\t<arg2>...（欄位內 \\ \t \n \r 跳脫），
+ *      省去磁碟 argfile I/O；若 <cpKey> 非空，直接當作 StandardJavaFileManager 的快取鍵，
+ *      免去對上百個 JAR 呼叫 File.lastModified()/length() 的系統呼叫。
  *   先輸出 javac 的訊息（和命令列 javac 相同的格式），最後輸出 \u0001DONE 0（成功）或 \u0001DONE 1。
  *
- * 和每次另開 javac 相比：JVM 與 javac 本身已經載入、JIT 編譯過，相依 jar 的目錄也只讀一次。
- * StandardJavaFileManager 依「選項＋classpath 上每個 jar 的修改時間」分別保留（最多 MAX_FM 個）：
- * JDK 8 的檔案管理器會記住第一次算出的 classpath，所以選項不同（主程式／測試）要用不同的檔案管理器；
- * jar 被重新建置時修改時間改變，也會換一個新的。
  * 以 Java 8 語法撰寫，JDK 8 到最新版都能執行。
  */
 public final class JavacServer {
@@ -46,19 +45,32 @@ public final class JavacServer {
         final Map<String, StandardJavaFileManager> fms = new LinkedHashMap<String, StandardJavaFileManager>(8, 0.75f, true);
         String line;
         while ((line = in.readLine()) != null) {
-            if (line.trim().isEmpty()) continue;
+            if (line.isEmpty() || (line.charAt(0) != '\u0002' && line.trim().isEmpty())) continue;
             StringWriter msg = new StringWriter();
             boolean ok;
             try {
+                List<String> args;
+                String directKey = null;
+                if (line.charAt(0) == '\u0002') {
+                    List<String> fields = parseDirectLine(line.substring(1));
+                    if (!fields.isEmpty()) {
+                        String ck = fields.get(0);
+                        if (!ck.isEmpty()) directKey = "DIRECT:" + ck;
+                        args = fields.subList(1, fields.size());
+                    } else {
+                        args = new ArrayList<String>();
+                    }
+                } else {
+                    args = parseArgfile(new String(Files.readAllBytes(Paths.get(line.trim())), "UTF-8"));
+                }
                 List<String> opts = new ArrayList<String>();
                 List<File> sources = new ArrayList<File>();
-                List<String> args = parseArgfile(new String(Files.readAllBytes(Paths.get(line.trim())), "UTF-8"));
                 for (int i = 0; i < args.size(); i++) {
                     String a = args.get(i);
                     if (!a.startsWith("-") && a.endsWith(".java") && (i == 0 || !takesValue(args.get(i - 1)))) sources.add(new File(a));
                     else opts.add(a);
                 }
-                String key = keyOf(opts);
+                String key = directKey != null ? directKey : keyOf(opts);
                 StandardJavaFileManager fm = fms.get(key);
                 if (fm == null) {
                     String cs = valueOf(opts, "-encoding");
@@ -79,7 +91,6 @@ public final class JavacServer {
                     throw t;
                 }
             } catch (Throwable t) {
-                // 參數錯誤（IllegalArgumentException）或編譯器本身的例外：當作編譯失敗回報
                 msg.write("error: " + t + "\n");
                 ok = false;
             }
@@ -90,7 +101,31 @@ public final class JavacServer {
         }
     }
 
-    private static final int MAX_FM = 4;
+    private static final int MAX_FM = 6;
+
+    /** 解析直通模式的一行：\t 分隔欄位，欄位內以 \ 跳脫 \\ \t \n \r */
+    static List<String> parseDirectLine(String s) {
+        List<String> out = new ArrayList<String>();
+        StringBuilder cur = new StringBuilder();
+        int n = s.length();
+        for (int i = 0; i < n; i++) {
+            char c = s.charAt(i);
+            if (c == '\\' && i + 1 < n) {
+                char next = s.charAt(++i);
+                if (next == 't') cur.append('\t');
+                else if (next == 'n') cur.append('\n');
+                else if (next == 'r') cur.append('\r');
+                else cur.append(next);
+            } else if (c == '\t') {
+                out.add(cur.toString());
+                cur.setLength(0);
+            } else {
+                cur.append(c);
+            }
+        }
+        out.add(cur.toString());
+        return out;
+    }
 
     /** 檔案管理器的鍵：全部選項，加上 classpath／processorpath 上每個 jar 的修改時間與大小 */
     private static String keyOf(List<String> opts) {
@@ -98,7 +133,7 @@ public final class JavacServer {
         for (int i = 0; i < opts.size(); i++) {
             String o = opts.get(i);
             b.append(o).append('\u0000');
-            boolean path = o.equals("-cp") || o.equals("-classpath") || o.equals("--class-path") || o.equals("-processorpath") || o.equals("--processor-path");
+            boolean path = o.equals("-cp") || o.equals("-classpath") || o.equals("--class-path") || o.equals("-processorpath") || optEquals(o, "--processor-path");
             if (path && i + 1 < opts.size()) {
                 for (String e : opts.get(i + 1).split(java.util.regex.Pattern.quote(File.pathSeparator))) {
                     if (!e.endsWith(".jar")) continue;
@@ -109,6 +144,8 @@ public final class JavacServer {
         }
         return b.toString();
     }
+
+    private static boolean optEquals(String a, String b) { return a.equals(b); }
 
     private static boolean takesValue(String opt) {
         return opt.equals("-d") || opt.equals("-cp") || opt.equals("-classpath") || opt.equals("--class-path") || opt.equals("-sourcepath")
