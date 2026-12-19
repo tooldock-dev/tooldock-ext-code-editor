@@ -368,11 +368,25 @@ async function compileBatch(jdk, { entries, out, classpath, sourcepath, settings
   return { diagnostics: res.diagnostics, casHit: false, abiMap };
 }
 
-/** 收集原始碼資料夾底下的 .java 清單（排除 module-info / package-info） */
-function listJavaEntries(srcRoots) {
+function walkDirs(dir, ext, out = [], dirMtimes = null) {
+  let list;
+  try {
+    if (dirMtimes) dirMtimes.set(dir, fs.statSync(dir).mtimeMs);
+    list = fs.readdirSync(dir, { withFileTypes: true });
+  } catch { return out; }
+  for (const d of list) {
+    const p = path.join(dir, d.name);
+    if (d.isDirectory()) { if (!SKIP_DIRS.has(d.name) && !d.name.startsWith('.')) walkDirs(p, ext, out, dirMtimes); }
+    else if (!ext || d.name.endsWith(ext)) out.push(p);
+  }
+  return out;
+}
+
+/** 收集原始碼資料夾底下的 .java 清單與各目錄 mtime（排除 module-info / package-info） */
+function listJavaEntries(srcRoots, dirMtimes = null) {
   const out = [];
   for (const r of srcRoots) {
-    for (const f of walk(r, '.java')) {
+    for (const f of walkDirs(r, '.java', [], dirMtimes)) {
       if (f.endsWith('module-info.java') || f.endsWith('package-info.java')) continue;
       out.push({ file: f, srcRoot: r });
     }
@@ -439,21 +453,43 @@ async function buildNow({ file: targetFile, jdk, tests = false, rebuild = false,
 
   const tracker = abi.getTracker(lay);
   tracker.ensureLoaded();
+  if (!tracker.mainDirMtimes) tracker.mainDirMtimes = new Map();
+  if (!tracker.testDirMtimes) tracker.testDirMtimes = new Map();
+  const needTestCheck = tests && lay.testSources.length > 0;
 
-  // 若呼叫端傳入的目標檔在未收到 watch 事件前已被外部修改（如同步 fs.writeFileSync），立即標記為髒檔
-  if (targetFile && !rebuild && tracker.watcher && !tracker.full) {
-    const tf = path.resolve(targetFile);
-    const node = tracker.graph.getNode(tf);
-    if (node) {
-      try {
-        const st = fs.statSync(tf);
-        if (st.mtimeMs !== node.mtime || st.size !== node.size) tracker.dirty.add(tf);
-      } catch { tracker.dirty.add(tf); }
+  // 輕量同步驗證：免疫 macOS FSEvents 等非同步監看延遲（不走目錄、不讀檔內容）
+  if (!rebuild && !tracker.full) {
+    const checkDirMap = (map) => {
+      for (const [d, prevMtime] of map) {
+        try {
+          if (fs.statSync(d).mtimeMs !== prevMtime) { tracker.full = true; return true; }
+        } catch {
+          tracker.full = true;
+          return true;
+        }
+      }
+      return false;
+    };
+    const checkSources = (list) => {
+      for (let i = 0; i < list.length; i++) {
+        const f = list[i].file;
+        const node = tracker.graph.getNode(f);
+        if (!node) { tracker.dirty.add(f); continue; }
+        try {
+          const st = fs.statSync(f);
+          if (st.mtimeMs !== node.mtime || st.size !== node.size) tracker.dirty.add(f);
+        } catch {
+          tracker.dirty.add(f);
+        }
+      }
+    };
+    if (!checkDirMap(tracker.mainDirMtimes) && (!needTestCheck || !checkDirMap(tracker.testDirMtimes))) {
+      checkSources(tracker.mainSources);
+      if (needTestCheck) checkSources(tracker.testSources);
     }
   }
 
-  // 快速 noop 路徑：檔案監看乾淨、輸出目錄存在、非 rebuild 且測試狀態已滿足
-  const needTestCheck = tests && lay.testSources.length > 0;
+  // 快速 noop 路徑：檔案監看與同步驗證皆乾淨、輸出目錄存在、非 rebuild 且測試狀態已滿足
   const outputsExist = fs.existsSync(lay.out) && (!needTestCheck || fs.existsSync(lay.testOut));
   if (!rebuild && tracker.watcher && !tracker.full && tracker.dirty.size === 0 && tracker.lastStamp === stamp && outputsExist) {
     log('▶ 沒有改過的檔案，不需要編譯', 'info');
@@ -481,8 +517,10 @@ async function buildNow({ file: targetFile, jdk, tests = false, rebuild = false,
   if (needFullScan) {
     const prevMain = mainEntries;
     const prevTest = testEntries;
-    mainEntries = listJavaEntries(lay.sources);
-    testEntries = lay.testSources.length ? listJavaEntries(lay.testSources) : [];
+    tracker.mainDirMtimes.clear();
+    tracker.testDirMtimes.clear();
+    mainEntries = listJavaEntries(lay.sources, tracker.mainDirMtimes);
+    testEntries = lay.testSources.length ? listJavaEntries(lay.testSources, tracker.testDirMtimes) : [];
     const aliveMain = new Set(mainEntries.map((e) => e.file));
     const aliveTest = new Set(testEntries.map((e) => e.file));
     if (prevMain.length && !rebuild) removedMainNames = removeOrphanClasses(prevMain, aliveMain, lay.out);
@@ -497,7 +535,7 @@ async function buildNow({ file: targetFile, jdk, tests = false, rebuild = false,
     dirtyTest = needTestCheck ? findDirectlyStale(testEntries, lay.testOut, tracker) : [];
     checkResources = true;
   } else {
-    // 只檢查監看到的髒檔
+    // 只檢查監看到或同步驗證標記的髒檔
     const mainMap = new Map(mainEntries.map((e) => [e.file, e]));
     const testMap = new Map(testEntries.map((e) => [e.file, e]));
     const addedOrRemoved = new Set();
@@ -511,9 +549,9 @@ async function buildNow({ file: targetFile, jdk, tests = false, rebuild = false,
           if (exists) {
             let entry = mainMap.get(dp);
             if (!entry) { entry = { file: dp, srcRoot: inMain }; mainMap.set(dp, entry); addedOrRemoved.add('main'); }
-            const { node } = tracker.graph.updateSource(dp, inMain);
+            const { node, changed } = tracker.graph.updateSource(dp, inMain);
             const rel = path.relative(inMain, dp).replace(/\.java$/, '.class');
-            if (mtime(dp) > mtime(path.join(lay.out, rel)) || (node && !node.abiHash)) dirtyMain.push(entry);
+            if (changed || mtime(dp) > mtime(path.join(lay.out, rel)) || (node && !node.abiHash)) dirtyMain.push(entry);
           } else if (mainMap.has(dp)) {
             const old = mainMap.get(dp);
             mainMap.delete(dp);
@@ -525,10 +563,10 @@ async function buildNow({ file: targetFile, jdk, tests = false, rebuild = false,
           if (exists) {
             let entry = testMap.get(dp);
             if (!entry) { entry = { file: dp, srcRoot: inTest }; testMap.set(dp, entry); addedOrRemoved.add('test'); }
-            tracker.graph.updateSource(dp, inTest);
+            const { changed } = tracker.graph.updateSource(dp, inTest);
             if (needTestCheck) {
               const rel = path.relative(inTest, dp).replace(/\.java$/, '.class');
-              if (mtime(dp) > mtime(path.join(lay.testOut, rel))) dirtyTest.push(entry);
+              if (changed || mtime(dp) > mtime(path.join(lay.testOut, rel))) dirtyTest.push(entry);
             }
           } else if (testMap.has(dp)) {
             const old = testMap.get(dp);
@@ -577,9 +615,9 @@ async function buildNow({ file: targetFile, jdk, tests = false, rebuild = false,
   // ─── Pass 1：主程式直接修改的檔案 ───
   if (dirtyMain.length) {
     const isFullMain = rebuild || dirtyMain.length === mainEntries.length;
-    // 記錄編譯前的 ABI 指紋（若圖裡尚無，從現有 .class 計算一次）
+    // 記錄編譯前的 ABI 指紋（只要不是全部重建，就算全模組只有 1 個主程式檔也要比對 ABI 以通知測試類別）
     const prevAbi = new Map();
-    if (!isFullMain) {
+    if (!rebuild) {
       const preDirCache = new Map();
       const preOpts = dirtyMain.length <= 4 ? { fastDirectOnly: true } : { dirCache: preDirCache };
       for (const e of dirtyMain) {
@@ -623,7 +661,7 @@ async function buildNow({ file: targetFile, jdk, tests = false, rebuild = false,
         hash = abi.sourceAbiFingerprint(lay.out, pkgDirRel, baseName, postOpts).hash;
       }
       tracker.graph.setAbiHash(e.file, hash);
-      if (!isFullMain) {
+      if (!rebuild) {
         const before = prevAbi.get(e.file) || '';
         if (!before || before !== hash) {
           abiChangedNames.push(path.basename(e.file, '.java'));

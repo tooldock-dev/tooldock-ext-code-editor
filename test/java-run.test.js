@@ -314,11 +314,17 @@ test('Maven 專案：mvn 取得相依套件一次（快取），javac 編譯到 
   const b2 = await build({ projectRoot: root, file: path.join(root, 'src', 'test', 'java', 'm', 'BoxTest.java'), jdk, tests: true, deps, log: (l) => lines2.push(l) });
   assert.strictEqual(b2.compiled, 0);
   assert.ok(!lines2.some((l) => /Maven/.test(l)), lines2.join('\n'));
-  // 改了 Box：Box 與用到它的 BoxTest 都重新編譯
+  // 只改了 Box 方法體（ABI 未變）：只重新編譯 Box（1 檔）
   await new Promise((r) => setTimeout(r, 20));
   write(path.join(root, 'src', 'main', 'java', 'm', 'Box.java'), 'package m;\npublic record Box(int v) { public int twice() { return v + v; } }\n');
   const b3 = await build({ projectRoot: root, file: path.join(root, 'src', 'test', 'java', 'm', 'BoxTest.java'), jdk, tests: true, deps });
-  assert.strictEqual(b3.compiled, 2);
+  assert.strictEqual(b3.compiled, 1);
+
+  // 改了 Box 公開 ABI（新增方法）：Box 與用到它的 BoxTest 都重新編譯（2 檔）
+  await new Promise((r) => setTimeout(r, 20));
+  write(path.join(root, 'src', 'main', 'java', 'm', 'Box.java'), 'package m;\npublic record Box(int v) { public int twice() { return v + v; } public int triple() { return v * 3; } }\n');
+  const b4 = await build({ projectRoot: root, file: path.join(root, 'src', 'test', 'java', 'm', 'BoxTest.java'), jdk, tests: true, deps });
+  assert.strictEqual(b4.compiled, 2);
 
   // 執行：classpath 已同步，不會另外啟動 Maven 同步工作
   const runner = new JavaRunner({ resolveJdk: async () => jdk });
