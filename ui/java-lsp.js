@@ -64,11 +64,17 @@
     const btn = $('#stLsp');
     if (!btn) return;
     const t = activeTab();
-    const show = !!st.pid && (isJavaFile(t) || !!(t && t.jdtUri) || L.state !== 'stopped');
+    const isJavaActive = isJavaFile(t) || !!(t && t.jdtUri);
+    // 非 Java 分頁交由 LspUI 決定狀態列顯示
+    if (!isJavaActive && window.LspUI && L.state === 'stopped') {
+      window.LspUI.renderStatus();
+      return;
+    }
+    const show = !!st.pid && (isJavaActive || L.state !== 'stopped');
     btn.hidden = !show;
     if (!show) return;
 
-    btn.classList.remove('ready', 'busy', 'err');
+    btn.classList.remove('ready', 'busy', 'err', 'suggest');
     const curDiags = t && t.file ? (L.diags.get(t.file) || []) : [];
     const errs = curDiags.filter((d) => d.severity === 'error').length;
     const warns = curDiags.filter((d) => d.severity === 'warning').length;
@@ -244,6 +250,7 @@
     }
     items.push('-', [L.dl ? '下載官方 jdt.ls 中…' : '下載／更新官方 jdt.ls…', () => download()]);
     items.push(['管理／清除快取…', () => { if (window.JavaUI) window.JavaUI.openEnv().then(() => { const el = $('#jeCacheField'); if (el) el.scrollIntoView({ block: 'nearest' }); }); }]);
+    items.push(['管理所有 LSP 與自動安裝輔助…', () => { if (window.LspUI) window.LspUI.openPanel(); }]);
     items.push(['Java 環境設定…', () => { if (window.JavaUI) window.JavaUI.openEnv(); }]);
     contextMenu(e, items);
   }
@@ -1135,7 +1142,10 @@
       redecorateFile(e.file);
       renderStatus();
       if (window.JavaUI) window.JavaUI.renderHead();
-      if (!$('#rp-problems').hidden) renderProblems();
+      if (!$('#rp-problems').hidden) {
+        if (window.LspUI) window.LspUI.renderProblems();
+        else renderProblems();
+      }
     });
 
     const probBox = $('#rp-problems');
@@ -1166,6 +1176,7 @@
     if (comp) {
       comp.addEventListener('mousedown', (e) => e.preventDefault());
       comp.addEventListener('click', (e) => {
+        if (!L.comp.open) return;
         const b = e.target.closest('.lc');
         if (b) acceptCompletion(Number(b.dataset.i)).catch(fail);
       });
@@ -1269,6 +1280,8 @@
     organizeImports,
     problemCount,
     errorCount,
+    allProblems,
+    statusMenu,
     renderProblems,
     openProblems,
     jumpProblem,

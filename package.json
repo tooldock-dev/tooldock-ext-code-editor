@@ -69,6 +69,10 @@
         {
           "id": "codeEditor.toggleMarkdownPreview",
           "title": "程式碼編輯器：切換 Markdown／SVG 預覽"
+        },
+        {
+          "id": "codeEditor.lspManager",
+          "title": "程式碼編輯器：LSP 語言伺服器與自動安裝輔助…"
         }
       ],
       "configuration": {
@@ -153,6 +157,30 @@
           "default": "-Xmx1G",
           "title": "Java LSP JVM 參數",
           "description": "啟動 jdt.ls 時的 JVM 選項（以空白分隔，預設 -Xmx1G）"
+        },
+        "codeEditor.lspAutoSuggest": {
+          "type": "boolean",
+          "default": true,
+          "title": "自動偵測檔案並提示安裝 LSP",
+          "description": "開啟專案或檔案時自動猜測適用的語言伺服器；若本機尚未安裝，在狀態列與橫幅提供一鍵安裝輔助"
+        },
+        "codeEditor.lspAutoStart": {
+          "type": "boolean",
+          "default": true,
+          "title": "自動啟動已安裝的語言伺服器（Java 除外）",
+          "description": "開啟 TypeScript、Vue、HTML、CSS、JSON、Python、Go、Rust、C/C++、Bash、YAML 等檔案時，若本機已安裝對應 LSP 則自動於背景啟動（Java 由 javaLspAutoStart 獨立控制）"
+        },
+        "codeEditor.lspAutoInstall": {
+          "type": "boolean",
+          "default": false,
+          "title": "缺少 LSP 時在背景自動安裝",
+          "description": "關閉時會先顯示橫幅讓使用者點擊確認；開啟後偵測到缺少支援的 LSP 會在隔離資料夾（不影響系統環境）背景自動安裝"
+        },
+        "codeEditor.lspPaths": {
+          "type": "string",
+          "default": "",
+          "title": "自訂各語言 LSP 執行檔路徑（JSON）",
+          "description": "選填 JSON 物件，例如 {\"typescript\": \"/usr/local/bin/typescript-language-server\", \"python\": \"/opt/venv/bin/pyright-langserver\"}；留空時自動偵測"
         },
         "codeEditor.backgroundCacheWarmup": {
           "type": "boolean",

@@ -140,6 +140,11 @@ ToolDock 1.4.0 以上可以從擴充商店安裝。ToolDock 1.8.x 曾經內建�
   - 維持開啟專案即用與原本的 `javacd`／JDWP 編譯偵錯；在狀態列 `⚡ LSP` 或「Java 環境」可手動啟動，或開啟 `codeEditor.javaLspAutoStart` 在背景自動啟動。
   - 自動偵測本機 VS Code／Insiders／Cursor／VSCodium 的 Red Hat Java 擴充、Homebrew `jdtls`、自訂路徑，也支援一鍵下載官方 `jdt.ls`。執行 `jdt.ls` 需要 Java 21+（與專案 JDK 獨立）。
   - 提供即時診斷與問題面板、型別精確跳到定義（含 `jdt://` 函式庫與 JDK 原始碼唯讀分頁）、跳到實作、跳到型別定義、尋找參考、雙向呼叫階層（incoming／outgoing）、工作區符號與檔案大綱整合、自動完成（含 auto-import）、參數提示（Signature Help）、Markdown 懸停說明、跨檔案重新命名（`F2`）、快速修正（支援 `codeAction/resolve` 與 `workspace/executeCommand`）、整理 Import 與程式碼格式化。
+- **多語言 LSP 與檔案偵測自動安裝輔助**：
+  - 支援 **TypeScript／JavaScript、Vue（Volar）、HTML、CSS／SCSS／Less、JSON／JSONC、Python（Pyright）、Go（`gopls`）、Java（`jdt.ls`）、Bash、YAML、Rust（`rust-analyzer`）、C／C++（`clangd`）** 共 12 種常見語言伺服器。
+  - 切換專案或開啟檔案時，依副檔名、特殊檔名、shebang、C/C++ 標頭檔語法與專案特徵檔（`tsconfig.json`、`package.json`、`pyproject.toml`、`go.mod`、`Cargo.toml`、`CMakeLists.txt`、`pom.xml` 等）自動猜測適用的 LSP，並優先沿用本機既有安裝（自訂路徑 → 擴充隔離安裝 → 專案 `node_modules/.bin` → `.venv` → 系統 `PATH`／Homebrew）。
+  - 缺少時於狀態列與橫幅提示一鍵安裝（安裝於擴充資料夾 `<dataDir>/lsp/`，不影響系統環境）；也可從專案選單「⋯」→「LSP 語言伺服器與自動安裝輔助…」開啟管理面板，檢視偵測理由、一鍵安裝全部建議、啟停／移除或複製手動安裝指令。
+  - 與 Java LSP 共用問題面板（合併多語言錯誤與警告）、即時診斷標示、自動完成、參數提示、Hover、跳到定義／實作／型別定義、尋找參考、呼叫階層、重新命名、快速修正與格式化。見[設計文件](docs/design/2026-12-19-lsp-auto-install.md)。
 - **一鍵下載 JDK 與背景快取管理**：
   - 「Java 環境」可一鍵下載官方 Eclipse Adoptium Temurin LTS JDK（`21`、`17`、`11`、`8`），解壓縮並自動註冊於擴充資料夾內，不會改動系統既有 JDK。
   - 切換專案時在背景自動預熱符號索引與常駐 `javac`，啟動時背景清理中斷殘留暫存檔與超過 30 天的舊快取（設定 `codeEditor.backgroundCacheWarmup` 可開關）。
@@ -235,6 +240,10 @@ macOS 以 `⌘`、Windows／Linux 以 `Ctrl` 表示。都可以在「鍵盤快�
 | `codeEditor.javaLspPath` | （空白） | `jdt.ls` 安裝路徑（資料夾、VS Code `redhat.java-*` 或 launcher jar），留空時自動偵測 |
 | `codeEditor.javaLspJavaPath` | （空白） | 啟動 `jdt.ls` 用的 Java 執行環境（需 Java 21+），留空時自動尋找 |
 | `codeEditor.javaLspVmArgs` | `-Xmx1G` | 啟動 `jdt.ls` 的 JVM 參數 |
+| `codeEditor.lspAutoSuggest` | true | 開啟專案或檔案時自動偵測並提示安裝缺少的常見語言 LSP |
+| `codeEditor.lspAutoStart` | true | 開啟檔案時自動在背景啟動已安裝的語言伺服器（Java 由 `javaLspAutoStart` 獨立控制） |
+| `codeEditor.lspAutoInstall` | false | 缺少支援的 LSP 時在背景自動安裝至擴充隔離目錄（預設為提示後由使用者點擊確認） |
+| `codeEditor.lspPaths` | （空白） | 自訂各語言 LSP 執行檔路徑的 JSON 物件，留空時自動偵測 |
 | `codeEditor.backgroundCacheWarmup` | true | 切換專案時在背景預熱索引與常駐 `javac`，並定期清理過期或殘留快取 |
 
 ## 測試
@@ -307,6 +316,12 @@ backend/
   classfile.js  .class 解析，沒有 Java 時顯示類別結構
   git.js        git status 解析、比對兩側的內容、還原、檔案歷史
   project.js    接收 Git 工具的專案交換格式 git-tool.project
+  lsp/
+    protocol.js 共用 LSP JSON-RPC 資料結構轉換工具
+    catalog.js  12 種常見語言伺服器目錄與檔案／專案偵測引擎
+    installer.js 跨平台本機偵測、前置檢查與隔離目錄一鍵安裝／移除
+    client.js   通用多語言 LSP 用戶端
+    manager.js  多語言 LSP 生命週期管理、安裝去重與安全寫回 WorkspaceEdit
   java/
     jdks.js     找電腦上的 JDK、讀版本
     jdk-install.js  一鍵下載官方 Eclipse Adoptium Temurin LTS JDK
@@ -328,6 +343,7 @@ ui/
   app.js        專案、檔案樹、編輯器、分頁、尋找取代、跨檔案搜尋、符號搜尋、呼叫階層、Git、差異比對、還原與檔案歷史
   java.js       Java 行號列（▶、中斷點）、執行面板（主控台、偵錯、測試、問題）、Java 環境與快取管理
   java-lsp.js   Java LSP 介面（診斷、定義／實作／型別定義、補完、參數提示、Hover、重構、格式化、問題面板）
+  lsp.js        多語言 LSP 管理面板、自動偵測提示、一鍵安裝輔助與編輯器整合
   code-core.js  純函式：語言判斷、高亮分行、縮排、註解、Myers 差異比對、搜尋與取代、檔案篩選樣式、定義規則與排序
 vendor/
   cfr-0.152.jar CFR 反編譯器（MIT 授權，見 vendor/README.md 與 CFR-LICENSE.txt）

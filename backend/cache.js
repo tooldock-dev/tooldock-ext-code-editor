@@ -78,6 +78,7 @@ function cachePaths(dataDir, projectRoot) {
     jdtlsWorkspaces: dataDir ? path.join(dataDir, 'jdtls', 'workspaces') : null,
     jdtlsConfig: dataDir ? path.join(dataDir, 'jdtls', 'config') : null,
     jdtlsBin: dataDir ? path.join(dataDir, 'jdtls', 'current') : null,
+    lspServers: dataDir ? path.join(dataDir, 'lsp') : null,
     jdks: dataDir ? path.join(dataDir, 'jdks') : null,
     projectRun: projectRoot ? path.join(projectRoot, '.devloop', 'run') : null,
   };
@@ -100,6 +101,7 @@ function inspect({ dataDir = null, projectRoot = null } = {}) {
     totalBytes,
     downloads: {
       jdtlsBin: dirStats(p.jdtlsBin),
+      lspServers: dirStats(p.lspServers),
       jdks: dirStats(p.jdks),
     },
   };
@@ -154,8 +156,17 @@ function prune({ dataDir = null, activeRoots = [], maxAgeDays = 30, now = Date.n
   let removed = 0;
   let freedBytes = 0;
 
-  // 1. 清理殘留的暫存檔與舊解壓縮目錄
-  for (const dir of [p.jdks, path.join(dataDir, 'jdtls'), p.javacd, p.symbols]) {
+  // 1. 清理殘留的暫存檔與舊解壓縮目錄（含 <dataDir>/lsp/<group>/ 底下殘留）
+  const orphanDirs = [p.jdks, path.join(dataDir, 'jdtls'), p.javacd, p.symbols];
+  if (p.lspServers && fs.existsSync(p.lspServers)) {
+    orphanDirs.push(p.lspServers);
+    try {
+      for (const e of fs.readdirSync(p.lspServers, { withFileTypes: true })) {
+        if (e.isDirectory()) orphanDirs.push(path.join(p.lspServers, e.name));
+      }
+    } catch { /* 忽略 */ }
+  }
+  for (const dir of orphanDirs) {
     if (!dir || !fs.existsSync(dir)) continue;
     let entries = [];
     try { entries = fs.readdirSync(dir); } catch { continue; }

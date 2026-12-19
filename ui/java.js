@@ -463,15 +463,17 @@
         b.classList.toggle('bad', !!(t && t.failed));
       }
       if (b.dataset.view === 'problems') {
-        const hasLsp = !!window.JavaLspUI;
-        const n = hasLsp ? window.JavaLspUI.problemCount() : 0;
-        const errs = hasLsp ? window.JavaLspUI.errorCount() : 0;
-        b.hidden = !(hasLsp && (window.JavaLspUI.isReady() || n > 0));
+        const hasJava = !!window.JavaLspUI;
+        const hasGen = !!window.LspUI;
+        const n = (hasJava ? window.JavaLspUI.problemCount() : 0) + (hasGen ? window.LspUI.problemCount() : 0);
+        const errs = (hasJava ? window.JavaLspUI.errorCount() : 0) + (hasGen ? window.LspUI.errorCount() : 0);
+        const ready = (hasJava && window.JavaLspUI.isReady()) || (hasGen && window.LspUI.hasAnyReady());
+        b.hidden = !((hasJava || hasGen) && (ready || n > 0));
         b.textContent = n ? `問題 ${n}` : '問題';
         b.classList.toggle('bad', errs > 0);
       }
     }
-    if ((J.view === 'debug' && !(r && r.info.debug)) || (J.view === 'tests' && !(r && r.info.kind === 'test')) || (J.view === 'problems' && !window.JavaLspUI)) { J.view = 'console'; renderHead(); }
+    if ((J.view === 'debug' && !(r && r.info.debug)) || (J.view === 'tests' && !(r && r.info.kind === 'test')) || (J.view === 'problems' && !window.JavaLspUI && !window.LspUI)) { J.view = 'console'; renderHead(); }
   }
 
   function renderBody() {
@@ -479,7 +481,10 @@
     for (const v of ['console', 'debug', 'tests', 'problems']) $(`#rp-${v}`).hidden = J.view !== v;
     if (J.view === 'console') renderConsole();
     else if (J.view === 'debug') renderDebug();
-    else if (J.view === 'problems') { if (window.JavaLspUI) window.JavaLspUI.renderProblems(); }
+    else if (J.view === 'problems') {
+      if (window.LspUI) window.LspUI.renderProblems();
+      else if (window.JavaLspUI) window.JavaLspUI.renderProblems();
+    }
     else renderTests();
   }
 
@@ -775,6 +780,7 @@
     r.classList.toggle('on', !$('#runPanel').hidden);
     r.title = `執行與偵錯面板${kl('javaPanel')}`;
     if (window.JavaLspUI) window.JavaLspUI.renderStatus();
+    else if (window.LspUI) window.LspUI.renderStatus();
   }
 
   /** 儲存專案狀態：中斷點（專案相對路徑） */

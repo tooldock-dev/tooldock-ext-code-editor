@@ -533,6 +533,36 @@ kbd { display: inline-block; min-width: 18px; padding: 1px 6px; border: 1px soli
 #stLsp.ready { color: #3fb950; }
 #stLsp.busy { color: #e2c08d; }
 #stLsp.err { color: var(--err); }
+#stLsp.suggest { color: var(--accent, #6cb6ff); }
+
+/* ───────────── 多語言 LSP 管理面板 ───────────── */
+#lspPanel { position: fixed; inset: 0; z-index: 50; display: flex; align-items: flex-start; justify-content: center; padding-top: 6vh; background: rgba(0, 0, 0, .35); }
+#lspPanel[hidden] { display: none; }
+#lspBox { display: flex; flex-direction: column; width: min(740px, 94vw); max-height: 86vh; background: var(--bg-elevated); border: 1px solid var(--border-strong); border-radius: 8px; box-shadow: 0 12px 32px rgba(0, 0, 0, .35); font-size: 12px; color: var(--fg); overflow: hidden; }
+#lspBox .lhead { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+#lspBox .lhead b { flex: 1 1 auto; color: var(--fg-strong); font-size: 14px; }
+#lspBox .lhelp { padding: 8px 14px; color: var(--fg-muted); border-bottom: 1px solid var(--border); }
+#lspBody { flex: 1 1 auto; overflow: auto; padding: 6px 14px 14px; }
+.lsp-sec { margin: 10px 0 6px; font-size: 11px; font-weight: 600; color: var(--fg-muted); letter-spacing: .02em; }
+.lsp-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; margin-bottom: 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
+.lsp-main { flex: 1 1 auto; min-width: 0; }
+.lsp-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 2px; }
+.lsp-title b { color: var(--fg-strong); font-size: 13px; }
+.lsp-conf { padding: 1px 6px; border-radius: 10px; font-size: 10px; font-weight: 600; }
+.lsp-conf.high { background: rgba(63, 185, 80, .18); color: #3fb950; }
+.lsp-conf.medium { background: rgba(108, 182, 255, .18); color: var(--accent, #6cb6ff); }
+.lsp-conf.low { background: var(--bg-active); color: var(--fg-muted); }
+.lsp-st { font-size: 11px; color: var(--fg-muted); }
+.lsp-st.ok { color: #3fb950; }
+.lsp-st.busy { color: #e2c08d; }
+.lsp-st.err { color: var(--err); }
+.lsp-meta { color: var(--fg-muted); font-size: 11px; line-height: 1.4; }
+.lsp-cmd { margin-top: 3px; font-size: 11px; color: var(--fg-faint); }
+.lsp-cmd code { padding: 1px 5px; border-radius: 3px; background: var(--bg-elevated); border: 1px solid var(--border); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--fg); user-select: text; }
+.lsp-acts { display: flex; align-items: center; gap: 6px; flex: none; }
+.lsp-prog { height: 5px; margin-top: 5px; border-radius: 3px; background: var(--bg-active); overflow: hidden; }
+.lsp-prog > div { height: 100%; background: var(--accent); transition: width .15s ease; }
+.lsp-empty { padding: 12px 4px; color: var(--fg-muted); }
 
 .code .l.lsp-err { background: rgba(229, 83, 75, .11); box-shadow: inset 2px 0 0 #e5534b; }
 .code .l.lsp-warn { background: rgba(226, 192, 141, .1); box-shadow: inset 2px 0 0 #e2c08d; }

@@ -30,6 +30,7 @@
           <button class="item" data-act="newFile">新增未命名檔案<span class="k" data-cmd="newFile"></span></button>
           <button class="item" data-act="openFile">開啟檔案…<span class="k" data-cmd="openFile"></span></button>
           <button class="item" data-act="shareFile">分享目前檔案給其他工具…</button>
+          <button class="item" data-act="lspManager">LSP 語言伺服器與自動安裝輔助…</button>
           <button class="item" data-act="cacheManage">快取與 Java 環境管理…</button>
           <button class="item" data-act="keybindings">鍵盤快捷鍵…<span class="k" data-cmd="keybindings"></span></button>
           <div id="recentBox"></div>
@@ -280,6 +281,19 @@
     </form>
   </div>
 
+  <div id="lspPanel" hidden>
+    <div id="lspBox" role="dialog" aria-label="LSP 語言伺服器與自動安裝輔助">
+      <div class="lhead">
+        <b>LSP 語言伺服器與自動安裝輔助</b>
+        <button class="secondary sm" id="lspRescan">重新掃描專案</button>
+        <button class="primary sm" id="lspInstallAll" disabled>一鍵安裝建議</button>
+        <button class="ib" id="lspClose" title="關閉（Esc）">✕</button>
+      </div>
+      <div class="lhelp">依專案檔案自動偵測適用的語言伺服器；缺少時會安裝於擴充隔離資料夾（不影響系統環境）。</div>
+      <div id="lspBody"></div>
+    </div>
+  </div>
+
   <div id="modal" hidden>
     <form id="modalBox">
       <div id="modalTitle"></div>
@@ -302,6 +316,7 @@
   <script src="app.js"></script>
   <script src="java.js"></script>
   <script src="java-lsp.js"></script>
+  <script src="lsp.js"></script>
   <script src="pdf-view.js"></script>
 </body>
 </html>

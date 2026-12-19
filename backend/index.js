@@ -25,6 +25,8 @@ const javacd = require('./java/javacd');
 const jdkInstall = require('./java/jdk-install');
 const cache = require('./cache');
 const { JavaLspManager } = require('./java/lsp-manager');
+const { LspManager } = require('./lsp/manager');
+const lspCatalog = require('./lsp/catalog');
 
 let ctx = null;
 let pendingCommand = null; // 畫面還沒開時收到的指令：字串，或從其他工具開啟專案時的物件 { command, ... }
@@ -89,6 +91,7 @@ function removeProject(id) {
     symbols.forget(gone.root, { purge: !next.some((p) => p.root === gone.root) });
     if (bgCache) bgCache.forget(gone.root);
     if (javaLsp && !next.some((p) => p.root === gone.root)) javaLsp.stop(gone.root).catch(() => {});
+    if (lspMgr && !next.some((p) => p.root === gone.root)) lspMgr.stopProject(gone.root).catch(() => {});
   }
   ctx.storage.set('projects', next);
   ctx.storage.delete(`state:${id}`);
@@ -131,6 +134,7 @@ function importProject(pkg, info = {}) {
 
 let runner = null;
 let javaLsp = null;
+let lspMgr = null;
 let bgCache = null;
 let jdkDownloadPromise = null;
 let jdkList = null;
@@ -296,6 +300,21 @@ exports.activate = (context) => {
   });
   javaLsp.on('status', (e) => ctx.ui.emit('javaLspStatus', e));
   javaLsp.on('diagnostics', (e) => ctx.ui.emit('javaLspDiagnostics', e));
+  lspMgr = new LspManager({
+    dataDir: ctx.paths && ctx.paths.data,
+    getSettings: () => ({
+      lspAutoSuggest: setting('lspAutoSuggest', true),
+      lspAutoStart: setting('lspAutoStart', true),
+      lspAutoInstall: setting('lspAutoInstall', false),
+      lspPaths: setting('lspPaths', ''),
+      exclude: exclude(),
+    }),
+    javaLsp,
+    edits,
+  });
+  lspMgr.on('status', (e) => ctx.ui.emit('lspStatus', e));
+  lspMgr.on('diagnostics', (e) => ctx.ui.emit('lspDiagnostics', e));
+  lspMgr.on('installProgress', (e) => ctx.ui.emit('lspInstallProgress', e));
 
   h('info', () => {
     const last = ctx.storage.get('lastProject', null);
@@ -306,6 +325,7 @@ exports.activate = (context) => {
       state: last ? ctx.storage.get(`state:${last}`, null) : null,
       recent: ctx.storage.get('recent', []),
       keybindings: ctx.storage.get('keybindings', {}),
+      lspDismissed: ctx.storage.get('lspDismissed', {}),
       platform: ctx.platform.version,
       sep: path.sep,
     };
@@ -354,6 +374,17 @@ exports.activate = (context) => {
         if (doc.file.endsWith('.java')) client.didSave(doc.file, doc.text);
         else if (/^(pom\.xml|build\.gradle(\.kts)?|settings\.gradle(\.kts)?)$/.test(base)) {
           client.didChangeWatchedFiles([{ file: doc.file, type: 2 }]);
+        }
+      }
+      if (lspMgr) {
+        const match = lspCatalog.matchFile(doc.file, { text: doc.text });
+        const gc = match.primary && match.primary !== 'java' ? lspMgr.clientOf(p.root, match.primary) : null;
+        if (gc && gc.state === 'ready') gc.didSave(doc.file, doc.text);
+        const base = path.basename(doc.file);
+        if (/^(tsconfig\.json|jsconfig\.json|package\.json|pyproject\.toml|go\.mod|Cargo\.toml|compile_commands\.json|CMakeLists\.txt)$/.test(base)) {
+          for (const c of lspMgr.clientsForProject(p.root)) {
+            if (c.state === 'ready') c.didChangeWatchedFiles([{ file: doc.file, type: 2 }]);
+          }
         }
       }
     }
@@ -626,6 +657,152 @@ exports.activate = (context) => {
     return { items: javaLsp.enrichLocations(root, items) };
   });
 
+  // 通用多語言 LSP 與檔案偵測自動安裝輔助
+  h('lspDetect', ({ id } = {}) => lspMgr.detect(id ? project(id).root : ''));
+  h('lspForFile', ({ id, file, text }) => lspMgr.recommendForFile(id ? project(id).root : '', file, { text }));
+  h('lspInstall', async ({ id, serverId }) => {
+    const result = await lspMgr.install(serverId);
+    const detection = await lspMgr.detect(id ? project(id).root : '');
+    return { result, detection };
+  });
+  h('lspUninstall', async ({ id, serverId }) => {
+    const result = await lspMgr.uninstall(serverId);
+    const detection = await lspMgr.detect(id ? project(id).root : '');
+    return { result, detection };
+  });
+  h('lspDismiss', ({ serverId, value }) => {
+    const map = { ...(ctx.storage.get('lspDismissed', {}) || {}) };
+    if (!serverId) {
+      ctx.storage.set('lspDismissed', {});
+      return {};
+    }
+    if (value === false) delete map[serverId];
+    else map[serverId] = true;
+    ctx.storage.set('lspDismissed', map);
+    return map;
+  });
+  h('lspStart', ({ id, serverId, openDocs }) => (
+    lspMgr.start(project(id).root, serverId, { openDocs: Array.isArray(openDocs) ? openDocs : [] })
+  ));
+  h('lspStop', ({ id, serverId }) => lspMgr.stop(project(id).root, serverId));
+  h('lspRestart', ({ id, serverId, openDocs }) => (
+    lspMgr.restart(project(id).root, serverId, { openDocs: Array.isArray(openDocs) ? openDocs : [] })
+  ));
+  h('lspSync', ({ id, serverId, op, file, text }) => {
+    const client = lspMgr.clientOf(project(id).root, serverId);
+    if (!client || !file) return false;
+    if (op === 'open') client.didOpen(file, text);
+    else if (op === 'change') client.didChange(file, text);
+    else if (op === 'save') client.didSave(file, text);
+    else if (op === 'close') client.didClose(file);
+    return true;
+  });
+  h('lspDefinition', async ({ id, serverId, file, line, col }) => {
+    const root = project(id).root;
+    const locs = await lspMgr.requireReady(root, serverId).definition(file, line, col);
+    return { items: lspMgr.enrichLocations(root, locs) };
+  });
+  h('lspImplementation', async ({ id, serverId, file, line, col }) => {
+    const root = project(id).root;
+    const locs = await lspMgr.requireReady(root, serverId).implementation(file, line, col);
+    return { items: lspMgr.enrichLocations(root, locs) };
+  });
+  h('lspTypeDefinition', async ({ id, serverId, file, line, col }) => {
+    const root = project(id).root;
+    const locs = await lspMgr.requireReady(root, serverId).typeDefinition(file, line, col);
+    return { items: lspMgr.enrichLocations(root, locs) };
+  });
+  h('lspReferences', async ({ id, serverId, file, line, col, includeDeclaration }) => {
+    const root = project(id).root;
+    const locs = await lspMgr.requireReady(root, serverId).references(file, line, col, { includeDeclaration });
+    return { items: lspMgr.enrichLocations(root, locs) };
+  });
+  h('lspHover', ({ id, serverId, file, line, col }) => (
+    lspMgr.requireReady(project(id).root, serverId).hover(file, line, col)
+  ));
+  h('lspCompletion', ({ id, serverId, file, line, col, triggerCharacter }) => (
+    lspMgr.requireReady(project(id).root, serverId).completion(file, line, col, triggerCharacter || '')
+  ));
+  h('lspCompletionResolve', ({ id, serverId, item }) => (
+    lspMgr.requireReady(project(id).root, serverId).resolveCompletion(item)
+  ));
+  h('lspSignatureHelp', ({ id, serverId, file, line, col, triggerCharacter }) => (
+    lspMgr.requireReady(project(id).root, serverId).signatureHelp(file, line, col, triggerCharacter || '')
+  ));
+  h('lspFormat', ({ id, serverId, file, range, tabSize, insertSpaces }) => {
+    const client = lspMgr.requireReady(project(id).root, serverId);
+    const opts = { tabSize: tabSize || 4, insertSpaces: insertSpaces !== false };
+    if (range) return client.rangeFormatting(file, range.line, range.col, range.endLine, range.endCol, opts);
+    return client.formatting(file, opts);
+  });
+  h('lspDocumentSymbols', async ({ id, serverId, file }) => {
+    const root = project(id).root;
+    const syms = await lspMgr.requireReady(root, serverId).documentSymbols(file);
+    return { items: lspMgr.enrichLocations(root, syms) };
+  });
+  h('lspWorkspaceSymbols', async ({ id, serverId, query }) => {
+    const root = project(id).root;
+    if (serverId) {
+      const items = await lspMgr.requireReady(root, serverId).workspaceSymbols(query);
+      return { items: lspMgr.enrichLocations(root, items) };
+    }
+    const merged = [];
+    for (const c of lspMgr.clientsForProject(root)) {
+      if (c.state !== 'ready') continue;
+      const items = await c.workspaceSymbols(query).catch(() => []);
+      merged.push(...lspMgr.enrichLocations(root, items));
+    }
+    return { items: merged };
+  });
+  h('lspPrepareRename', ({ id, serverId, file, line, col }) => (
+    lspMgr.requireReady(project(id).root, serverId).prepareRename(file, line, col)
+  ));
+  h('lspRename', async ({ id, serverId, file, line, col, newName, openFiles }) => {
+    const root = project(id).root;
+    const edit = await lspMgr.requireReady(root, serverId).rename(file, line, col, newName);
+    return lspMgr.applyWorkspaceEdit(root, edit, { label: `重新命名為 ${newName}`, openFiles: Array.isArray(openFiles) ? openFiles : [] });
+  });
+  h('lspCodeActions', ({ id, serverId, file, line, col, endLine, endCol, diagnostics, only }) => (
+    lspMgr.requireReady(project(id).root, serverId).codeActions(file, line, col, endLine || line, endCol || col, { diagnostics: Array.isArray(diagnostics) ? diagnostics : [], only })
+  ));
+  h('lspCodeActionResolve', ({ id, serverId, action }) => (
+    lspMgr.requireReady(project(id).root, serverId).resolveCodeAction(action)
+  ));
+  h('lspExecuteCommand', async ({ id, serverId, command, arguments: args, label, openFiles }) => {
+    const root = project(id).root;
+    const { result, edits: captured } = await lspMgr.requireReady(root, serverId).executeCommand(command, args);
+    if (!captured.length) return { result, applied: null };
+    const merged = { files: [], renames: [] };
+    for (const e of captured) {
+      if (e && Array.isArray(e.files)) merged.files.push(...e.files);
+      if (e && Array.isArray(e.renames)) merged.renames.push(...e.renames);
+    }
+    const applied = lspMgr.applyWorkspaceEdit(root, merged, { label: label || command, openFiles: Array.isArray(openFiles) ? openFiles : [] });
+    return { result, applied };
+  });
+  h('lspApplyEdit', ({ id, edit, label, openFiles }) => (
+    lspMgr.applyWorkspaceEdit(project(id).root, edit, { label: label || '套用快速修正', openFiles: Array.isArray(openFiles) ? openFiles : [] })
+  ));
+  h('lspCallHierarchy', async ({ id, serverId, op, file, line, col, item }) => {
+    const root = project(id).root;
+    const client = lspMgr.requireReady(root, serverId);
+    if (op === 'prepare') {
+      const items = await client.callHierarchyPrepare(file, line, col);
+      return { items: lspMgr.enrichLocations(root, items) };
+    }
+    if (op === 'incoming') {
+      const incoming = await client.callHierarchyIncoming(item);
+      const froms = lspMgr.enrichLocations(root, incoming.map((c) => c.from));
+      return { items: incoming.map((c, idx) => ({ from: froms[idx], fromRanges: c.fromRanges })) };
+    }
+    if (op === 'outgoing') {
+      const outgoing = await client.callHierarchyOutgoing(item);
+      const tos = lspMgr.enrichLocations(root, outgoing.map((c) => c.to));
+      return { items: outgoing.map((c, idx) => ({ to: tos[idx], fromRanges: c.fromRanges })) };
+    }
+    return { items: [] };
+  });
+
   // Git
   h('gitStatus', (id) => git.status(project(id).root, gitPath()));
   h('gitDiff', async ({ id, top, area, path: rel, orig }) => {
@@ -730,6 +907,7 @@ exports.activate = (context) => {
     ctx.commands.register('codeEditor.search', () => toView('search')),
     ctx.commands.register('codeEditor.keybindings', () => toView('keybindings')),
     ctx.commands.register('codeEditor.openTerminal', () => toView('openTerminal')),
+    ctx.commands.register('codeEditor.lspManager', () => toView('lspManager')),
     ctx.settings.onDidChange((key) => ctx.ui.emit('settingsChanged', { key, settings: ctx.settings.all() })),
   );
 };
@@ -746,6 +924,8 @@ exports.deactivate = () => {
   runner = null;
   if (javaLsp) javaLsp.stopAll().catch(() => {});
   javaLsp = null;
+  if (lspMgr) lspMgr.stopAll().catch(() => {});
+  lspMgr = null;
   if (bgCache) bgCache.dispose();
   bgCache = null;
   for (const t of precompile.timers.values()) clearTimeout(t);

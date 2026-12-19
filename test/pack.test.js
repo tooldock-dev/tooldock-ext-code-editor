@@ -12,7 +12,7 @@ const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
 
 test('打包內容：畫面執行時載入的檔案都會打包', () => {
   const packed = new Set(collect(root).map((f) => f.name));
-  const ui = ['ui/app.js', 'ui/java.js', 'ui/java-lsp.js', 'ui/pdf-view.js', 'ui/index.html'].map(read).join('\n');
+  const ui = ['ui/app.js', 'ui/java.js', 'ui/java-lsp.js', 'ui/lsp.js', 'ui/pdf-view.js', 'ui/index.html'].map(read).join('\n');
 
   // index.html 的 <script>／<link> 與 JS 裡寫死的 src、import（本機相對路徑）
   const refs = new Set();
@@ -38,7 +38,13 @@ test('打包內容：畫面執行時載入的檔案都會打包', () => {
     'backend/java/lsp-manager.js',
     'backend/java/jdk-install.js',
     'backend/cache.js',
+    'backend/lsp/protocol.js',
+    'backend/lsp/catalog.js',
+    'backend/lsp/installer.js',
+    'backend/lsp/client.js',
+    'backend/lsp/manager.js',
     'ui/java-lsp.js',
+    'ui/lsp.js',
     'vendor/junit-platform-console-standalone-1.11.4.jar',
     'vendor/JUNIT-LICENSE.md',
   ]) assert.ok(packed.has(f), `${f} 沒有被打包`);
