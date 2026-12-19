@@ -311,6 +311,7 @@ class CodeView {
     updateTab(this.tab);
     scheduleFindCount();
     if (this.tab.md) scheduleMd(this.tab);
+    if (window.JavaLspUI) window.JavaLspUI.onChange(this.tab);
   }
 
   render(force) {
@@ -326,6 +327,7 @@ class CodeView {
     this.curLine = -1;
     this.hitLine = -1;
     if (window.JavaUI) window.JavaUI.decorate(this);
+    if (window.JavaLspUI) window.JavaLspUI.decorate(this);
     this.onCaret();
     this.drawSels();
   }
@@ -1068,6 +1070,7 @@ function onEditorKey(e, view) {
   }
   if (view.sels && !view.inSync()) view.exitMulti();
   if (view.sels && multiKey(e, view)) return;
+  if (window.JavaLspUI && window.JavaLspUI.onKey(e, view)) return;
   if (ta.readOnly && !mod) return;
   if (e.key === 'Tab' && !mod && !e.altKey) {
     e.preventDefault();
@@ -1183,6 +1186,29 @@ async function openFile(file, { preview = false, line, col } = {}) {
   activate(t.id);
   if (line) t.view.gotoLine(line, col);
   if (relOf(file) === null) td.invoke('rememberRecent', file).then((r) => { st.info.recent = r; renderRecent(); }).catch(() => {});
+  if (window.JavaLspUI) window.JavaLspUI.onOpen(t);
+  return t;
+}
+
+/** 開啟 jdt:// 等虛擬唯讀 Java 分頁（不寫入磁碟、不檢查外部變更） */
+async function openVirtualJava(uri, name, text, line, col) {
+  let t = st.tabs.find((x) => x.jdtUri === uri);
+  if (t) {
+    activate(t.id);
+    if (line) t.view.gotoLine(line, col || 1);
+    return t;
+  }
+  t = { kind: 'file', file: null, jdtUri: uri, name: name || 'JDK.java', title: uri, preview: true, eol: '\n', bom: false, encoding: 'utf8', readOnly: true, savedText: text, lang: 'java', langManual: true };
+  const old = st.tabs.find((x) => x.preview && !isDirty(x));
+  addTab(t);
+  t.view = new CodeView(t);
+  t.view.el.hidden = true;
+  t.view.setReadOnly(true);
+  t.view.setText(text);
+  ensureLang('java').then(() => t.view.render(true));
+  if (old) closeTab(old.id, true);
+  activate(t.id);
+  if (line) t.view.gotoLine(line, col || 1);
   return t;
 }
 
@@ -1236,6 +1262,7 @@ async function closeTab(id, silent) {
     if (r.response === 0 && !(await save(t))) return false;
   }
   const i = st.tabs.indexOf(t);
+  if (window.JavaLspUI) window.JavaLspUI.onClose(t);
   st.tabs.splice(i, 1);
   // 清理失敗也一定要把畫面拿掉，否則會留在內容區底層
   try { t.view.destroy(); } catch (err) { console.warn('關閉分頁時清理失敗', err); t.view.el.remove(); }
@@ -1259,6 +1286,7 @@ async function closeAll(except) {
 async function save(t = activeTab(), as = false) {
   if (!t || t.kind !== 'file' || t.unavailable) return false;
   if (t.decompiled && !as) { notice('反編譯的內容為唯讀，可以「另存新檔」存成 .java'); return false; }
+  if (t.jdtUri && !as) { notice('函式庫原始碼為唯讀，可以「另存新檔」'); return false; }
   if (t.readOnly && !t.decompiled) { notice(`${t.encoding.toUpperCase()} 編碼的檔案為唯讀，請另存新檔（會存成 UTF-8）`); if (!as) return false; }
   let file = t.file;
   if (!file || as) {
@@ -1283,6 +1311,7 @@ async function save(t = activeTab(), as = false) {
     notice(`已儲存 ${r.name}`);
     refreshGitSoon(300);
     for (const d of st.tabs) if ((d.kind === 'diff' || d.kind === 'history') && d.entry.file === file) d.view.onFileChanged();
+    if (window.JavaLspUI) window.JavaLspUI.onSave(t);
     saveStateSoon();
     return true;
   } catch (err) {
@@ -1422,6 +1451,7 @@ async function loadProject(id, state) {
   renderProjects();
   const s = state !== undefined ? state : await td.invoke('selectProject', st.pid);
   if (window.JavaUI) window.JavaUI.loadState(st.pid && s ? s.breakpoints : null);
+  if (window.JavaLspUI) window.JavaLspUI.onProjectSwitch(st.pid);
   if (!st.pid) { renderTree(); renderGit(); return; }
   st.mdModes = s && s.mdModes && typeof s.mdModes === 'object' ? { ...s.mdModes } : {};
   if (s && Array.isArray(s.expanded)) for (const r of s.expanded) st.tree.expanded.add(r);
@@ -1559,6 +1589,29 @@ async function openViewer(file, { preview = false } = {}) {
   activate(t.id);
   await t.view.load();
   if (relOf(file) === null) td.invoke('rememberRecent', file).then((r) => { st.info.recent = r; renderRecent(); }).catch(() => {});
+  if (window.JavaLspUI) window.JavaLspUI.onOpen(t);
+  return t;
+}
+
+/** 開啟 jdt:// 等虛擬唯讀 Java 分頁（不寫入磁碟、不檢查外部變更） */
+async function openVirtualJava(uri, name, text, line, col) {
+  let t = st.tabs.find((x) => x.jdtUri === uri);
+  if (t) {
+    activate(t.id);
+    if (line) t.view.gotoLine(line, col || 1);
+    return t;
+  }
+  t = { kind: 'file', file: null, jdtUri: uri, name: name || 'JDK.java', title: uri, preview: true, eol: '\n', bom: false, encoding: 'utf8', readOnly: true, savedText: text, lang: 'java', langManual: true };
+  const old = st.tabs.find((x) => x.preview && !isDirty(x));
+  addTab(t);
+  t.view = new CodeView(t);
+  t.view.el.hidden = true;
+  t.view.setReadOnly(true);
+  t.view.setText(text);
+  ensureLang('java').then(() => t.view.render(true));
+  if (old) closeTab(old.id, true);
+  activate(t.id);
+  if (line) t.view.gotoLine(line, col || 1);
   return t;
 }
 
@@ -3806,6 +3859,10 @@ async function findDefinitions(name, t) {
 
 async function goToDefinition(t = codeTab(), pos, at) {
   if (!t || t.unavailable) return;
+  if (t.lang === 'java' && window.JavaLspUI && window.JavaLspUI.isReady()) {
+    const handled = await window.JavaLspUI.definition(t, pos, at);
+    if (handled) return;
+  }
   const ta = t.view.ta;
   const w = C.wordAt(ta.value, pos === undefined ? ta.selectionStart : pos, t.lang);
   if (!w) { notice('游標不在名稱上'); return; }
@@ -3884,8 +3941,9 @@ function bindDefinitions() {
   box.addEventListener('click', (e) => {
     const b = e.target.closest('.dp');
     if (!b) return;
+    const d = defPick.list[Number(b.dataset.i)];
     closeDefPicker(false);
-    openDefinition(defPick.list[Number(b.dataset.i)]).catch(fail);
+    (d && d.openFn ? d.openFn() : openDefinition(d)).catch(fail);
   });
   box.addEventListener('mousemove', (e) => {
     const b = e.target.closest('.dp');
@@ -3900,7 +3958,7 @@ function bindDefinitions() {
       e.preventDefault();
       const d = defPick.list[defPick.sel];
       closeDefPicker(false);
-      if (d) openDefinition(d).catch(fail);
+      if (d) (d.openFn ? d.openFn() : openDefinition(d)).catch(fail);
     } else if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
@@ -4004,8 +4062,26 @@ async function workspaceSymbols(q) {
     }
   }
   const r = await td.invoke('workspaceSymbols', { id: st.pid, query: q, skip });
-  const items = [...local, ...r.items].sort((a, b) => b.score - a.score || a.name.length - b.name.length || a.rel.length - b.rel.length);
-  return { items, total: (r.total || 0) + local.length, truncated: r.truncated };
+  let lspItems = [];
+  if (window.JavaLspUI && window.JavaLspUI.isReady()) {
+    try { lspItems = await window.JavaLspUI.workspaceSymbols(q); } catch { lspItems = []; }
+  }
+  const seen = new Set();
+  const merged = [];
+  for (const it of [...local, ...r.items]) {
+    const key = `${it.file || it.uri || ''}:${it.line}:${it.name}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(it);
+  }
+  for (const it of lspItems) {
+    const key = `${it.file || it.uri || ''}:${it.line}:${it.name}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push({ ...it, score: it.score ?? 500 });
+  }
+  merged.sort((a, b) => (b.score || 0) - (a.score || 0) || a.name.length - b.name.length || String(a.rel || '').length - String(b.rel || '').length);
+  return { items: merged, total: Math.max((r.total || 0) + local.length, merged.length), truncated: r.truncated };
 }
 
 async function renderSymbols(qArg) {
@@ -4017,9 +4093,20 @@ async function renderSymbols(qArg) {
   if (symPick.mode === 'file') {
     const t = symPick.tab;
     if (!t || t.view === undefined) return;
-    if (!C.symbolFamily(t.lang)) { list.innerHTML = `<div class="label">${esc(C.LANG_NAME[t.lang] || t.lang)} 沒有定義規則</div>`; return; }
-    items = fileSymbols(t, q);
-    head = `${items.length} 個符號`;
+    if (t.lang === 'java' && window.JavaLspUI && window.JavaLspUI.isReady()) {
+      let lspSyms = null;
+      try { lspSyms = await window.JavaLspUI.documentSymbols(t, q); } catch { lspSyms = null; }
+      if (seq !== symPick.seq) return;
+      if (Array.isArray(lspSyms) && lspSyms.length) {
+        items = lspSyms;
+        head = `${items.length} 個符號（Java LSP）`;
+      }
+    }
+    if (!items) {
+      if (!C.symbolFamily(t.lang)) { list.innerHTML = `<div class="label">${esc(C.LANG_NAME[t.lang] || t.lang)} 沒有定義規則</div>`; return; }
+      items = fileSymbols(t, q);
+      head = `${items.length} 個符號`;
+    }
   } else {
     if (!q) { list.innerHTML = '<div class="label">輸入名稱開始搜尋。↑↓ 選擇・Enter 開啟・Esc 關閉</div>'; symPick.list = []; return; }
     const timer = setTimeout(() => { if (seq === symPick.seq) list.innerHTML = '<div class="label">搜尋中…（第一次會建立索引）</div>'; }, 250);
@@ -4062,7 +4149,7 @@ function bindSymbolPicker() {
       e.preventDefault();
       const d = symPick.list[symPick.sel];
       closeSymbolPicker(false);
-      if (d) openDefinition(d).catch(fail);
+      if (d) (d.openFn ? d.openFn() : openDefinition(d)).catch(fail);
     } else if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
@@ -4076,7 +4163,7 @@ function bindSymbolPicker() {
     if (!b) return;
     const d = symPick.list[Number(b.dataset.i)];
     closeSymbolPicker(false);
-    if (d) openDefinition(d).catch(fail);
+    if (d) (d.openFn ? d.openFn() : openDefinition(d)).catch(fail);
   });
   input.addEventListener('blur', () => setTimeout(() => { if (!$('#symPick').contains(document.activeElement)) closeSymbolPicker(false); }, 0));
 }
@@ -4109,6 +4196,10 @@ async function callTarget(t) {
 
 async function showCallHierarchy(t = codeTab()) {
   if (!t) { notice('請先開啟檔案'); return; }
+  if (t.lang === 'java' && window.JavaLspUI && window.JavaLspUI.isReady()) {
+    const ok = await window.JavaLspUI.showCallHierarchy(t).catch(() => false);
+    if (ok) return;
+  }
   const target = await callTarget(t);
   if (!target) { notice('游標不在名稱上'); return; }
   callsState.root = { ...target, children: null, open: true, depth: 0, calls: [] };
@@ -4118,6 +4209,7 @@ async function showCallHierarchy(t = codeTab()) {
 
 /** 找節點的呼叫者：專案索引＋尚未儲存的分頁 */
 async function loadCallers(node) {
+  if (node && node.lsp && window.JavaLspUI) { await window.JavaLspUI.loadCallers(node); return; }
   node.loading = true;
   renderCalls();
   const seq = callsState.seq;
@@ -4168,9 +4260,10 @@ function renderCalls() {
   }
   const total = root.children ? root.children.reduce((s, c) => s + c.calls.length, 0) : 0;
   const s = root.stats;
-  head.innerHTML = `<div class="ch-title">誰呼叫 <b>${esc(callLabel(root))}</b></div>`
+  head.innerHTML = `<div class="ch-title">${root.lsp && root.dir === 'outgoing' ? '呼叫了誰' : '誰呼叫'} <b>${esc(callLabel(root))}</b></div>`
     + `<div class="ch-sub">${root.loading ? '搜尋中…' : `${total} 處、${root.children ? root.children.length : 0} 個函式${root.truncated ? '（已達上限）' : ''}`}`
     + `${s ? `・分析 ${s.scanned}／${s.files} 個檔案・${s.ms} ms` : ''}`
+    + `${root.lsp ? `　<button class="linkish" data-act="toggleDir">${root.dir === 'outgoing' ? '改看誰呼叫' : '改看呼叫了誰'}</button>` : ''}`
     + `${root.file ? `　<button class="linkish" data-act="def">前往定義</button>` : ''}　<button class="linkish" data-act="refresh">重新整理</button></div>`;
   const rows = [];
   callsState.nodes = [];
@@ -4252,6 +4345,12 @@ function bindCalls() {
     const root = callsState.root;
     if (!b || !root) return;
     if (b.dataset.act === 'refresh') { callsState.seq++; root.children = null; loadCallers(root).catch(fail); }
+    if (b.dataset.act === 'toggleDir' && root.lsp) {
+      callsState.seq++;
+      root.dir = root.dir === 'outgoing' ? 'incoming' : 'outgoing';
+      root.children = null;
+      loadCallers(root).catch(fail);
+    }
     if (b.dataset.act === 'def' && root.file) openDefinition({ file: root.file, line: root.line, col: root.col, name: root.name }).catch(fail);
   });
 }
@@ -4280,6 +4379,18 @@ const KEY_COMMANDS = [
   { id: 'workspaceSymbol', group: '前往', title: '搜尋符號（整個專案、類別成員）', mac: ['Mod+T'], win: ['Mod+T'], run: () => openSymbolPicker('workspace') },
   { id: 'fileSymbol', group: '前往', title: '目前檔案的符號（大綱）', mac: ['Mod+Shift+O'], win: ['Mod+Shift+O'], run: () => openSymbolPicker('file') },
   { id: 'callHierarchy', group: '前往', title: '呼叫階層（誰呼叫這個方法）', mac: ['Alt+Shift+H'], win: ['Alt+Shift+H'], run: () => showCallHierarchy().catch(fail) },
+  { id: 'lspComplete', group: 'Java LSP', title: '自動完成（jdt.ls）', mac: ['Ctrl+Space'], win: ['Ctrl+Space'], editor: true, run: () => window.JavaLspUI && window.JavaLspUI.triggerCompletion() },
+  { id: 'lspHover', group: 'Java LSP', title: '檢視型別與說明（jdt.ls）', mac: ['Alt+I'], win: ['Alt+I'], editor: true, run: () => window.JavaLspUI && window.JavaLspUI.showHover() },
+  { id: 'lspRename', group: 'Java LSP', title: '重新命名符號（jdt.ls）', mac: ['F2'], win: ['F2'], editor: true, run: () => window.JavaLspUI && window.JavaLspUI.rename() },
+  { id: 'lspCodeAction', group: 'Java LSP', title: '快速修正（jdt.ls）', mac: ['Mod+.'], win: ['Mod+.'], editor: true, run: () => window.JavaLspUI && window.JavaLspUI.codeActions() },
+  { id: 'lspOrganizeImports', group: 'Java LSP', title: '整理 Import（jdt.ls）', mac: ['Alt+Shift+O'], win: ['Alt+Shift+O'], editor: true, run: () => window.JavaLspUI && window.JavaLspUI.organizeImports() },
+  { id: 'lspImplementation', group: 'Java LSP', title: '跳到實作（jdt.ls）', mac: ['Mod+F12'], win: ['Mod+F12'], editor: true, run: () => window.JavaLspUI && window.JavaLspUI.implementation() },
+  { id: 'lspTypeDefinition', group: 'Java LSP', title: '跳到型別定義（jdt.ls）', mac: ['Alt+F12'], win: ['Alt+F12'], editor: true, run: () => window.JavaLspUI && window.JavaLspUI.typeDefinition() },
+  { id: 'lspSignatureHelp', group: 'Java LSP', title: '顯示參數提示（jdt.ls）', mac: ['Mod+Shift+Space'], win: ['Mod+Shift+Space'], editor: true, run: () => window.JavaLspUI && window.JavaLspUI.triggerSignatureHelp() },
+  { id: 'lspFormat', group: 'Java LSP', title: '格式化程式碼（jdt.ls）', mac: ['Alt+Shift+F'], win: ['Alt+Shift+F'], editor: true, run: () => window.JavaLspUI && window.JavaLspUI.formatDocument() },
+  { id: 'lspProblems', group: 'Java LSP', title: '顯示問題清單（jdt.ls）', mac: ['Mod+Shift+M'], win: ['Mod+Shift+M'], run: () => window.JavaLspUI && window.JavaLspUI.openProblems() },
+  { id: 'lspNextProblem', group: 'Java LSP', title: '跳到下一個錯誤／警告', mac: ['Alt+F8'], win: ['Alt+F8'], run: () => window.JavaLspUI && window.JavaLspUI.jumpProblem(1) },
+  { id: 'lspPrevProblem', group: 'Java LSP', title: '跳到上一個錯誤／警告', mac: ['Alt+Shift+F8'], win: ['Alt+Shift+F8'], run: () => window.JavaLspUI && window.JavaLspUI.jumpProblem(-1) },
   { id: 'navBack', group: '前往', title: '回到上一個位置', mac: ['Ctrl+-'], win: ['Alt+Left'], run: () => navGo(-1) },
   { id: 'navForward', group: '前往', title: '前往下一個位置', mac: ['Ctrl+Shift+-'], win: ['Alt+Right'], run: () => navGo(1) },
   { id: 'toggleComment', group: '編輯', title: '切換行註解', mac: ['Mod+/'], win: ['Mod+/'], editor: true, run: () => toggleCommentAtCaret() },
@@ -4315,6 +4426,7 @@ const KEY_COMMANDS = [
   { id: 'dbgPause', group: '執行與偵錯', title: '偵錯：暫停程式', mac: [], win: [], when: () => JavaUI.debugging(), run: () => JavaUI.debugOp('pause') },
   { id: 'javaPanel', group: '執行與偵錯', title: '顯示／隱藏執行面板', mac: ['Mod+J'], win: ['Mod+J'], run: () => JavaUI.showPanel() },
   { id: 'javaEnv', group: '執行與偵錯', title: 'Java 環境（JDK、VM 選項、附加偵錯器）…', mac: [], win: [], run: () => JavaUI.openEnv() },
+  { id: 'cacheManage', group: '其他', title: '快取與 Java 環境管理…', mac: [], win: [], run: () => JavaUI.openEnv().then(() => { const el = $('#jeCacheField'); if (el) el.scrollIntoView({ block: 'nearest' }); }) },
   { id: 'shareFile', group: '其他', title: '分享目前檔案給其他工具（Markdown、CSV、JSON）', mac: [], win: [], run: () => { const t = codeTab(); return t ? shareFile(t.file) : notice('請先開啟檔案'); } },
   { id: 'toggleMdPreview', group: '其他', title: '切換 Markdown／SVG 預覽', mac: ['Mod+Shift+V'], win: ['Mod+Shift+V'], run: () => toggleMdPreview() },
   { id: 'shareProject', group: '其他', title: '分享專案給其他工具…', mac: [], win: [], run: () => shareProject() },
@@ -4398,6 +4510,15 @@ function toggleCommentAtCaret() {
 function referencesAtCaret() {
   const t = codeTab();
   if (!t) return;
+  if (t.lang === 'java' && window.JavaLspUI && window.JavaLspUI.isReady()) {
+    window.JavaLspUI.references(t).then((ok) => {
+      if (!ok) {
+        const w = C.wordAt(t.view.ta.value, t.view.ta.selectionStart, t.lang);
+        if (w) findReferences(w.name, t); else notice('游標不在名稱上');
+      }
+    }).catch(fail);
+    return;
+  }
   const w = C.wordAt(t.view.ta.value, t.view.ta.selectionStart, t.lang);
   if (w) findReferences(w.name, t); else notice('游標不在名稱上');
 }
@@ -4578,6 +4699,7 @@ function onKeyDown(e) {
     return;
   }
   if (e.key === 'Escape') {
+    if (window.JavaLspUI && window.JavaLspUI.isOpen()) { e.preventDefault(); window.JavaLspUI.closePopups(); return; }
     closeMenus();
     if (st.find.open) { e.preventDefault(); closeFind(); }
     return;
@@ -4629,6 +4751,7 @@ const ACTIONS = {
   refresh: () => refreshAll(),
   refreshGit: () => refreshGit(),
   collapse: () => { st.tree.expanded.clear(); renderTree(); saveStateSoon(); },
+  cacheManage: () => JavaUI.openEnv().then(() => { const el = $('#jeCacheField'); if (el) el.scrollIntoView({ block: 'nearest' }); }),
   keybindings: () => openKeysPanel(),
 };
 

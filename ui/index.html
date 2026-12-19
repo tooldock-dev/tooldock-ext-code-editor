@@ -30,6 +30,7 @@
           <button class="item" data-act="newFile">新增未命名檔案<span class="k" data-cmd="newFile"></span></button>
           <button class="item" data-act="openFile">開啟檔案…<span class="k" data-cmd="openFile"></span></button>
           <button class="item" data-act="shareFile">分享目前檔案給其他工具…</button>
+          <button class="item" data-act="cacheManage">快取與 Java 環境管理…</button>
           <button class="item" data-act="keybindings">鍵盤快捷鍵…<span class="k" data-cmd="keybindings"></span></button>
           <div id="recentBox"></div>
         </div>
@@ -127,7 +128,7 @@
         <div class="hero">💻</div>
         <h2>程式碼編輯器</h2>
         <p>建立專案後，可以在左側瀏覽資料夾、開啟檔案，並在「變更」查看 Git 異動與差異比對。</p>
-        <div class="acts">
+      <div class="acts">
           <button id="welcomeAdd">＋ 建立專案…</button>
           <button class="secondary" id="welcomeOpen">開啟檔案…</button>
         </div>
@@ -152,7 +153,7 @@
             <button class="ib sm" id="rpRunTo" title="執行到游標">⇥</button>
           </span>
           <span class="rp-sep"></span>
-          <span id="rpViews" class="seg"><button data-view="console">主控台</button><button data-view="debug">偵錯</button><button data-view="tests">測試</button></span>
+          <span id="rpViews" class="seg"><button data-view="console">主控台</button><button data-view="debug">偵錯</button><button data-view="tests">測試</button><button data-view="problems" hidden>問題</button></span>
           <button class="ib sm" id="rpEnv" title="Java 環境（JDK、VM 選項、附加偵錯器）">☕</button>
           <button class="ib sm" id="rpClear" title="清除已結束的執行">🗑</button>
           <button class="ib sm" id="rpClose" title="隱藏面板">✕</button>
@@ -162,6 +163,7 @@
         <div id="rp-console"><pre id="rpOut"></pre><div id="rpIn" hidden><input id="rpInput" placeholder="輸入文字給程式（Enter 送出）" spellcheck="false" autocomplete="off"></div></div>
         <div id="rp-debug" hidden></div>
         <div id="rp-tests" hidden></div>
+        <div id="rp-problems" hidden></div>
       </div>
     </section>
   </main>
@@ -178,12 +180,16 @@
     <span id="stEnc"></span>
     <button class="sb" id="stRun" hidden>▶ 執行</button>
     <button class="sb" id="stJava" hidden>☕ Java</button>
+    <button class="sb" id="stLsp" hidden>⚡ LSP</button>
     <button class="sb" id="stKeys" title="鍵盤快捷鍵">⌨</button>
     <select id="stLang" title="語言"></select>
   </footer>
 
   <div id="ctxMenu" class="menu" hidden></div>
   <div id="defPick" class="menu" tabindex="-1" hidden></div>
+  <div id="lspComp" class="menu" hidden></div>
+  <div id="lspHover" hidden></div>
+  <div id="lspSig" hidden></div>
   <div id="symPick" class="menu" hidden>
     <input id="symQuery" spellcheck="false" autocomplete="off">
     <div id="symList"></div>
@@ -213,8 +219,16 @@
       <div class="je-row">
         <button type="button" class="secondary sm" id="jeAdd">加入 JDK…</button>
         <button type="button" class="secondary sm" id="jeRefresh">重新偵測</button>
+        <select id="jeDlVer" title="選擇要下載的 Adoptium Temurin LTS JDK 版本">
+          <option value="21">JDK 21 (LTS · 支援 LSP)</option>
+          <option value="17">JDK 17 (LTS)</option>
+          <option value="11">JDK 11 (LTS)</option>
+          <option value="8">JDK 8 (LTS)</option>
+        </select>
+        <button type="button" class="secondary sm" id="jeDlJdk">下載 JDK</button>
         <span id="jeNow"></span>
       </div>
+      <div id="jeJdkProg" class="je-prog" hidden><div id="jeJdkProgBar"></div></div>
       <label>VM 選項 <input id="je-vmOptions" placeholder="-Xmx512m -Dspring.profiles.active=dev" spellcheck="false" autocomplete="off"></label>
       <label>程式參數（main 的 args） <input id="je-programArgs" placeholder="--port 8080 &quot;含空白的參數&quot;" spellcheck="false" autocomplete="off"></label>
       <label>測試的 VM 選項（空白時用上面的 VM 選項） <input id="je-testVmOptions" spellcheck="false" autocomplete="off"></label>
@@ -232,6 +246,32 @@
           <button type="button" class="secondary sm" id="jeAttach">附加</button>
         </div>
         <div class="je-hint">devloop 自動更新啟動的 Spring Boot 預設開在 127.0.0.1:5005（設定 debugPort）。程式要以 -agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:5005 啟動。</div>
+      </fieldset>
+      <fieldset id="jeLspField">
+        <legend>Java LSP（Eclipse jdt.ls，選用）</legend>
+        <div id="jeLspState" class="je-hint">狀態：未啟動</div>
+        <div id="jeLspServer" class="je-hint">jdt.ls：檢查中…</div>
+        <div id="jeLspJava" class="je-hint">LSP 用 Java：檢查中…</div>
+        <div id="jeLspProg" class="je-prog" hidden><div id="jeLspProgBar"></div></div>
+        <div class="je-row">
+          <button type="button" class="secondary sm" id="jeLspStart">啟動 LSP</button>
+          <button type="button" class="secondary sm" id="jeLspStop" hidden>停止 LSP</button>
+          <button type="button" class="secondary sm" id="jeLspClean">清除 workspace 並重啟</button>
+          <button type="button" class="secondary sm" id="jeLspDownload">下載官方 jdt.ls</button>
+        </div>
+        <div class="je-hint">提供型別精確的定義（含 jdt:// 函式庫原始碼）、參考、呼叫階層、即時錯誤、自動完成、懸停說明、重新命名（F2）與快速修正。編譯／執行／偵錯維持使用原本的 javacd + JDWP，不受影響。</div>
+      </fieldset>
+      <fieldset id="jeCacheField">
+        <legend>背景快取與清理</legend>
+        <div id="jeCacheInfo" class="je-hint">計算中…</div>
+        <div class="je-row">
+          <button type="button" class="secondary sm" id="jeCacheWarm">背景預熱快取</button>
+          <button type="button" class="secondary sm" id="jeCacheClearLsp">清除 LSP 快取</button>
+          <button type="button" class="secondary sm" id="jeCacheClearSym">清除索引快取</button>
+          <button type="button" class="secondary sm" id="jeCacheClearRun">清除編譯快取</button>
+          <button type="button" class="secondary sm" id="jeCacheClearAll">清除全部快取</button>
+        </div>
+        <div class="je-hint">切換專案時會自動在背景預熱索引與常駐 javac，並定期清理過期暫存檔。清除快取不會刪除已下載的 JDK、官方 jdt.ls 程式本體或專案設定檔。</div>
       </fieldset>
       <div class="acts">
         <button type="button" class="secondary" id="jeCancel">取消</button>
@@ -261,6 +301,7 @@
   <script src="md-render.js"></script>
   <script src="app.js"></script>
   <script src="java.js"></script>
+  <script src="java-lsp.js"></script>
   <script src="pdf-view.js"></script>
 </body>
 </html>

@@ -462,15 +462,24 @@
         b.textContent = t ? `測試 ${t.total - t.failed - t.skipped}/${t.total}` : '測試';
         b.classList.toggle('bad', !!(t && t.failed));
       }
+      if (b.dataset.view === 'problems') {
+        const hasLsp = !!window.JavaLspUI;
+        const n = hasLsp ? window.JavaLspUI.problemCount() : 0;
+        const errs = hasLsp ? window.JavaLspUI.errorCount() : 0;
+        b.hidden = !(hasLsp && (window.JavaLspUI.isReady() || n > 0));
+        b.textContent = n ? `問題 ${n}` : '問題';
+        b.classList.toggle('bad', errs > 0);
+      }
     }
-    if ((J.view === 'debug' && !(r && r.info.debug)) || (J.view === 'tests' && !(r && r.info.kind === 'test'))) { J.view = 'console'; renderHead(); }
+    if ((J.view === 'debug' && !(r && r.info.debug)) || (J.view === 'tests' && !(r && r.info.kind === 'test')) || (J.view === 'problems' && !window.JavaLspUI)) { J.view = 'console'; renderHead(); }
   }
 
   function renderBody() {
     if ($('#runPanel').hidden) return;
-    for (const v of ['console', 'debug', 'tests']) $(`#rp-${v}`).hidden = J.view !== v;
+    for (const v of ['console', 'debug', 'tests', 'problems']) $(`#rp-${v}`).hidden = J.view !== v;
     if (J.view === 'console') renderConsole();
     else if (J.view === 'debug') renderDebug();
+    else if (J.view === 'problems') { if (window.JavaLspUI) window.JavaLspUI.renderProblems(); }
     else renderTests();
   }
 
@@ -636,6 +645,8 @@
     $('#jeHost').value = store.get('attachHost', '127.0.0.1');
     $('#jePort').value = store.get('attachPort', 5005);
     box.hidden = false;
+    if (window.JavaLspUI) window.JavaLspUI.renderEnvSection();
+    loadCacheInfo().catch(() => {});
     $('#jeJdk').focus();
   }
 
@@ -649,6 +660,72 @@
     closeEnv();
     const env = await loadEnv();
     notice(env && env.jdk ? `已儲存：這個專案使用 JDK ${env.jdk.version}` : '已儲存');
+  }
+
+  function fmtBytes(n) {
+    const b = Number(n) || 0;
+    if (b < 1024) return `${b} B`;
+    if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+    if (b < 1024 * 1024 * 1024) return `${(b / 1024 / 1024).toFixed(1)} MB`;
+    return `${(b / 1024 / 1024 / 1024).toFixed(2)} GB`;
+  }
+
+  function renderCacheInfo(info) {
+    const el = $('#jeCacheInfo');
+    if (!el || !info) return;
+    const dlTotal = (info.downloads && info.downloads.jdks ? info.downloads.jdks.bytes : 0)
+      + (info.downloads && info.downloads.jdtlsBin ? info.downloads.jdtlsBin.bytes : 0);
+    el.textContent = `合計可清理：${fmtBytes(info.totalBytes)}（符號索引 ${fmtBytes(info.symbols.bytes)}・常駐 javac ${fmtBytes(info.javacd.bytes)}・Java LSP ${fmtBytes(info.jdtls.bytes)}・專案編譯 ${fmtBytes(info.projectRun.bytes)}）${dlTotal ? `｜已下載元件（保留）：${fmtBytes(dlTotal)}` : ''}`;
+  }
+
+  async function loadCacheInfo() {
+    if (!st.pid) return null;
+    try {
+      const info = await td.invoke('cacheInfo', { id: st.pid });
+      renderCacheInfo(info);
+      return info;
+    } catch { return null; }
+  }
+
+  async function clearCache(scopes) {
+    if (!st.pid) { notice('請先開啟專案'); return; }
+    const res = await td.invoke('cacheClear', { id: st.pid, scopes });
+    if (res && res.info) renderCacheInfo(res.info);
+    if (window.JavaLspUI) window.JavaLspUI.refreshStatus().catch(() => {});
+    notice(`已清除快取，釋放 ${fmtBytes(res ? res.freedBytes : 0)}`);
+  }
+
+  async function warmupCache() {
+    if (!st.pid) { notice('請先開啟專案'); return; }
+    await td.invoke('cacheWarmup', { id: st.pid });
+    notice('已在背景預熱專案快取');
+  }
+
+  let jdkDownloading = false;
+  async function downloadJdk() {
+    if (jdkDownloading) return;
+    const feature = Number($('#jeDlVer').value) || 21;
+    jdkDownloading = true;
+    const btn = $('#jeDlJdk');
+    const prog = $('#jeJdkProg');
+    const bar = $('#jeJdkProgBar');
+    if (btn) { btn.disabled = true; btn.textContent = `下載 JDK ${feature}…`; }
+    if (prog) prog.hidden = false;
+    if (bar) bar.style.width = '5%';
+    try {
+      const res = await td.invoke('javaDownloadJdk', { id: st.pid, feature });
+      if (J.env) J.env = { ...J.env, jdks: res.jdks };
+      await openEnv();
+      if (res && res.jdk && $('#jeJdk')) $('#jeJdk').value = res.jdk.home;
+      if (window.JavaLspUI) window.JavaLspUI.refreshStatus().catch(() => {});
+      notice(`已下載並安裝 Temurin JDK ${res.jdk.version}`);
+    } catch (err) {
+      fail(err);
+    } finally {
+      jdkDownloading = false;
+      if (btn) { btn.disabled = false; btn.textContent = '下載 JDK'; }
+      if (prog) prog.hidden = true;
+    }
   }
 
   async function addJdk() {
@@ -678,7 +755,7 @@
   function renderStatus() {
     const b = $('#stJava');
     const t = activeTab();
-    const show = !!st.pid && (isJava(t) || J.runs.size > 0);
+    const show = !!st.pid && (isJava(t) || J.runs.size > 0 || (window.JavaLspUI && window.JavaLspUI.problemCount() > 0));
     b.hidden = !show;
     // 第一次看到 Java 檔：背景啟動常駐 javac 並暖機（每個專案一次），按下執行時就不用等它啟動
     if (st.pid && isJava(t) && J.warmed !== st.pid) {
@@ -697,6 +774,7 @@
     r.textContent = live ? `▶ 執行中 ${live}` : '▶ 執行';
     r.classList.toggle('on', !$('#runPanel').hidden);
     r.title = `執行與偵錯面板${kl('javaPanel')}`;
+    if (window.JavaLspUI) window.JavaLspUI.renderStatus();
   }
 
   /** 儲存專案狀態：中斷點（專案相對路徑） */
@@ -736,6 +814,16 @@
     td.on('javaDebug', (e) => onDebug(e).catch(fail));
     td.on('javaTests', onTests);
     td.on('javaDiagnostics', onDiagnostics);
+    td.on('javaJdkDownloadProgress', (p) => {
+      const btn = $('#jeDlJdk');
+      const prog = $('#jeJdkProg');
+      const bar = $('#jeJdkProgBar');
+      if (prog) prog.hidden = false;
+      if (bar) bar.style.width = `${p && p.percent != null ? p.percent : 20}%`;
+      if (btn && p) {
+        btn.textContent = p.phase === 'extracting' ? '解壓縮中…' : `下載中 ${p.percent != null ? `${p.percent}%` : ''}`;
+      }
+    });
 
     $('#rpTabs').addEventListener('click', (e) => {
       const x = e.target.closest('[data-close]');
@@ -819,6 +907,12 @@
     $('#jeCancel').onclick = closeEnv;
     $('#jeAdd').onclick = () => addJdk().catch(fail);
     $('#jeRefresh').onclick = async () => { await loadEnv(true); await openEnv(); notice(`找到 ${J.env.jdks.filter((j) => !j.missing).length} 個 JDK`); };
+    $('#jeDlJdk').onclick = () => downloadJdk().catch(fail);
+    $('#jeCacheWarm').onclick = () => warmupCache().catch(fail);
+    $('#jeCacheClearLsp').onclick = () => clearCache(['jdtls']).catch(fail);
+    $('#jeCacheClearSym').onclick = () => clearCache(['symbols']).catch(fail);
+    $('#jeCacheClearRun').onclick = () => clearCache(['projectRun']).catch(fail);
+    $('#jeCacheClearAll').onclick = () => clearCache(['all']).catch(fail);
     $('#jeAttach').onclick = () => attach().catch(fail);
     $('#jeMvn').onclick = () => { closeEnv(); syncMaven().catch(fail); };
     $('#javaEnv').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeEnv(); } });
@@ -832,7 +926,7 @@
 
   window.JavaUI = {
     decorate, gutterDown, toggleBreakpointAtCaret, runAtCaret, rerun, stopAll, debugOp, showPanel, openEnv,
-    renderStatus, stateOf, loadState, isJava,
+    renderStatus, renderHead, selectView: (view) => { J.view = view; showPanel(true); }, stateOf, loadState, isJava,
     paused: () => !!pausedRun(),
     debugging: () => [...J.runs.values()].some((r) => r.info.debug && isLive(r)),
     _state: J,

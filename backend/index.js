@@ -22,6 +22,9 @@ const { JavaRunner, JUNIT_JAR } = require('./java/run');
 const javaBuild = require('./java/build');
 const javaMaven = require('./java/maven');
 const javacd = require('./java/javacd');
+const jdkInstall = require('./java/jdk-install');
+const cache = require('./cache');
+const { JavaLspManager } = require('./java/lsp-manager');
 
 let ctx = null;
 let pendingCommand = null; // 畫面還沒開時收到的指令：字串，或從其他工具開啟專案時的物件 { command, ... }
@@ -82,7 +85,11 @@ function renameProject({ id, name }) {
 function removeProject(id) {
   const gone = projects().find((p) => p.id === id);
   const next = projects().filter((p) => p.id !== id);
-  if (gone) symbols.forget(gone.root, { purge: !next.some((p) => p.root === gone.root) });
+  if (gone) {
+    symbols.forget(gone.root, { purge: !next.some((p) => p.root === gone.root) });
+    if (bgCache) bgCache.forget(gone.root);
+    if (javaLsp && !next.some((p) => p.root === gone.root)) javaLsp.stop(gone.root).catch(() => {});
+  }
   ctx.storage.set('projects', next);
   ctx.storage.delete(`state:${id}`);
   if (ctx.storage.get('lastProject') === id) ctx.storage.set('lastProject', next[0] ? next[0].id : null);
@@ -123,6 +130,9 @@ function importProject(pkg, info = {}) {
 /* ───────────── Java：JDK、執行、測試、偵錯 ───────────── */
 
 let runner = null;
+let javaLsp = null;
+let bgCache = null;
+let jdkDownloadPromise = null;
 let jdkList = null;
 let jdkListAt = 0;
 
@@ -238,7 +248,54 @@ exports.activate = (context) => {
   ctx = context;
   const h = (name, fn) => ctx.ui.handle(name, fn);
   symbols.configure({ dataDir: ctx.paths && ctx.paths.data, watch: true });
-  if (ctx.paths && ctx.paths.data) javacd.configure({ dir: path.join(ctx.paths.data, 'javacd') });
+  if (ctx.paths && ctx.paths.data) {
+    javacd.configure({ dir: path.join(ctx.paths.data, 'javacd') });
+    jdks.configure({ managedDir: path.join(ctx.paths.data, 'jdks') });
+  }
+  bgCache = new cache.BackgroundCache();
+  if (ctx.paths && ctx.paths.data && setting('backgroundCacheWarmup', true) !== false) {
+    bgCache.schedulePrune(() => {
+      cache.prune({
+        dataDir: ctx.paths.data,
+        activeRoots: projects().map((p) => p.root),
+      });
+    }, 15000);
+  }
+  const hasJavaFiles = (root) => {
+    try {
+      if (fs.existsSync(path.join(root, 'pom.xml'))) return true;
+      for (const dir of [root, path.join(root, 'src')]) {
+        if (!fs.existsSync(dir)) continue;
+        if (fs.readdirSync(dir).some((n) => n.endsWith('.java'))) return true;
+      }
+      return fs.existsSync(path.join(root, 'src', 'main', 'java'));
+    } catch { return false; }
+  };
+  const warmupProject = (root) => {
+    if (!bgCache || !root) return false;
+    return bgCache.warmup(root, {
+      symbolsRefresh: () => symbols.refresh(root, searchScope(true)),
+      prewarmJavacd: async () => {
+        if (!hasJavaFiles(root)) return;
+        const jdk = await projectJdk(root).catch(() => null);
+        if (jdk) await javacd.prewarm(jdk).catch(() => {});
+      },
+    });
+  };
+  javaLsp = new JavaLspManager({
+    dataDir: ctx.paths && ctx.paths.data,
+    getSettings: () => ({
+      javaLspAutoStart: setting('javaLspAutoStart', false),
+      javaLspPath: setting('javaLspPath', ''),
+      javaLspJavaPath: setting('javaLspJavaPath', ''),
+      javaLspVmArgs: setting('javaLspVmArgs', '-Xmx1G'),
+    }),
+    resolveJdk: projectJdk,
+    listJdks: () => listJdks(),
+    edits,
+  });
+  javaLsp.on('status', (e) => ctx.ui.emit('javaLspStatus', e));
+  javaLsp.on('diagnostics', (e) => ctx.ui.emit('javaLspDiagnostics', e));
 
   h('info', () => {
     const last = ctx.storage.get('lastProject', null);
@@ -261,6 +318,10 @@ exports.activate = (context) => {
   h('removeProject', (id) => removeProject(id));
   h('selectProject', (id) => {
     ctx.storage.set('lastProject', id);
+    if (id && setting('backgroundCacheWarmup', true) !== false) {
+      const p = projects().find((x) => x.id === id);
+      if (p) warmupProject(p.root);
+    }
     return id ? ctx.storage.get(`state:${id}`, null) : null;
   });
   h('saveState', ({ id, state }) => {
@@ -285,7 +346,17 @@ exports.activate = (context) => {
   h('write', (doc) => {
     const r = files.writeText(doc);
     const p = doc && doc.file ? projects().find((x) => files.inside(x.root, doc.file)) : null;
-    if (p) precompileSoon(p.root, doc.file);
+    if (p) {
+      precompileSoon(p.root, doc.file);
+      const client = javaLsp && javaLsp.clientOf(p.root);
+      if (client) {
+        const base = path.basename(doc.file);
+        if (doc.file.endsWith('.java')) client.didSave(doc.file, doc.text);
+        else if (/^(pom\.xml|build\.gradle(\.kts)?|settings\.gradle(\.kts)?)$/.test(base)) {
+          client.didChangeWatchedFiles([{ file: doc.file, type: 2 }]);
+        }
+      }
+    }
     return r;
   });
   h('stat', (file) => {
@@ -357,6 +428,55 @@ exports.activate = (context) => {
     ctx.storage.set('jdks', ctx.storage.get('jdks', []).filter((x) => x !== home));
     return listJdks(true);
   });
+  h('javaDownloadJdk', async ({ id, feature } = {}) => {
+    if (!ctx.paths || !ctx.paths.data) throw new Error('沒有可用的資料夾存放 JDK');
+    if (jdkDownloadPromise) throw new Error('正在下載 JDK，請稍候');
+    const ver = Number(feature) || 21;
+    jdkDownloadPromise = jdkInstall.downloadJdk({
+      dataDir: ctx.paths.data,
+      feature: ver,
+      onProgress: (p) => ctx.ui.emit('javaJdkDownloadProgress', p),
+    }).finally(() => { jdkDownloadPromise = null; });
+    const j = await jdkDownloadPromise;
+    const list = ctx.storage.get('jdks', []).filter((x) => x !== j.home);
+    ctx.storage.set('jdks', [j.home, ...list].slice(0, 50));
+    const allJdks = await listJdks(true);
+    let envJdk = null;
+    if (id) envJdk = await projectJdk(project(id).root).catch(() => null);
+    return { jdk: j, jdks: allJdks, currentJdk: envJdk };
+  });
+  h('cacheInfo', ({ id } = {}) => {
+    const projectRoot = id ? (projects().find((x) => x.id === id) || {}).root || null : null;
+    return cache.inspect({ dataDir: ctx.paths && ctx.paths.data, projectRoot });
+  });
+  h('cacheClear', async ({ id, scopes } = {}) => {
+    const projectRoot = id ? (projects().find((x) => x.id === id) || {}).root || null : null;
+    const res = await cache.clear({
+      scopes: scopes || ['all'],
+      dataDir: ctx.paths && ctx.paths.data,
+      projectRoot,
+      hooks: {
+        beforeClearSymbols: () => { symbols.close(); if (bgCache) bgCache.resetWarmed(); },
+        beforeClearJavacd: () => javacd.stopAll(),
+        beforeClearJdtls: () => (javaLsp ? javaLsp.stopAll() : Promise.resolve()),
+      },
+    });
+    return res;
+  });
+  h('cacheWarmup', ({ id } = {}) => {
+    const p = id ? project(id) : null;
+    if (!p || !bgCache) return { started: false };
+    bgCache.forget(p.root);
+    return { started: warmupProject(p.root) };
+  });
+  h('cachePrune', ({ id } = {}) => {
+    const projectRoot = id ? (projects().find((x) => x.id === id) || {}).root || null : null;
+    const r = cache.prune({
+      dataDir: ctx.paths && ctx.paths.data,
+      activeRoots: projects().map((p) => p.root),
+    });
+    return { ...r, info: cache.inspect({ dataDir: ctx.paths && ctx.paths.data, projectRoot }) };
+  });
   // 開啟 Java 檔案時先啟動常駐 javac 並暖機（背景進行，不等待）
   h('javaPrewarm', async ({ id }) => {
     const jdk = await projectJdk(project(id).root).catch(() => null);
@@ -387,6 +507,124 @@ exports.activate = (context) => {
   h('javaClearRuns', () => runner.clear());
   h('javaBreakpoints', ({ file, lines }) => runner.setBreakpoints(file, lines));
   h('javaDebug', ({ runId, op, ...arg }) => runner.debug(runId, op, arg));
+
+  // Java LSP（Eclipse jdt.ls，選用／背景啟用）
+  h('javaLspStatus', ({ id } = {}) => javaLsp.status(id ? project(id).root : ''));
+  h('javaLspStart', ({ id, openDocs }) => javaLsp.start(project(id).root, { openDocs: Array.isArray(openDocs) ? openDocs : [] }));
+  h('javaLspStop', ({ id }) => javaLsp.stop(project(id).root));
+  h('javaLspRestart', ({ id, clean, openDocs }) => javaLsp.restart(project(id).root, { clean: !!clean, openDocs: Array.isArray(openDocs) ? openDocs : [] }));
+  h('javaLspDownload', async ({ id } = {}) => {
+    const server = await javaLsp.download((p) => ctx.ui.emit('javaLspDownloadProgress', p));
+    const st = id ? await javaLsp.status(project(id).root) : null;
+    return { server, status: st };
+  });
+  h('javaLspSync', ({ id, op, file, text }) => {
+    const client = javaLsp.clientOf(project(id).root);
+    if (!client || !file) return false;
+    if (op === 'open') client.didOpen(file, text);
+    else if (op === 'change') client.didChange(file, text);
+    else if (op === 'save') client.didSave(file, text);
+    else if (op === 'close') client.didClose(file);
+    return true;
+  });
+  h('javaLspDefinition', async ({ id, file, line, col }) => {
+    const root = project(id).root;
+    const locs = await javaLsp.requireReady(root).definition(file, line, col);
+    return { items: javaLsp.enrichLocations(root, locs) };
+  });
+  h('javaLspImplementation', async ({ id, file, line, col }) => {
+    const root = project(id).root;
+    const locs = await javaLsp.requireReady(root).implementation(file, line, col);
+    return { items: javaLsp.enrichLocations(root, locs) };
+  });
+  h('javaLspTypeDefinition', async ({ id, file, line, col }) => {
+    const root = project(id).root;
+    const locs = await javaLsp.requireReady(root).typeDefinition(file, line, col);
+    return { items: javaLsp.enrichLocations(root, locs) };
+  });
+  h('javaLspSignatureHelp', ({ id, file, line, col, triggerCharacter }) => (
+    javaLsp.requireReady(project(id).root).signatureHelp(file, line, col, triggerCharacter || '')
+  ));
+  h('javaLspFormat', ({ id, file, range, tabSize, insertSpaces }) => {
+    const client = javaLsp.requireReady(project(id).root);
+    const opts = { tabSize: tabSize || 4, insertSpaces: insertSpaces !== false };
+    if (range) {
+      return client.rangeFormatting(file, range.line, range.col, range.endLine, range.endCol, opts);
+    }
+    return client.formatting(file, opts);
+  });
+  h('javaLspDocumentSymbols', async ({ id, file }) => {
+    const root = project(id).root;
+    const syms = await javaLsp.requireReady(root).documentSymbols(file);
+    return { items: javaLsp.enrichLocations(root, syms) };
+  });
+  h('javaLspClassContent', async ({ id, uri }) => {
+    const text = await javaLsp.requireReady(project(id).root).classFileContents(uri);
+    return { uri, text };
+  });
+  h('javaLspReferences', async ({ id, file, line, col, includeDeclaration }) => {
+    const root = project(id).root;
+    const locs = await javaLsp.requireReady(root).references(file, line, col, { includeDeclaration });
+    return { items: javaLsp.enrichLocations(root, locs) };
+  });
+  h('javaLspHover', ({ id, file, line, col }) => javaLsp.requireReady(project(id).root).hover(file, line, col));
+  h('javaLspCompletion', ({ id, file, line, col, triggerCharacter }) => javaLsp.requireReady(project(id).root).completion(file, line, col, triggerCharacter || ''));
+  h('javaLspCompletionResolve', ({ id, item }) => javaLsp.requireReady(project(id).root).resolveCompletion(item));
+  h('javaLspPrepareRename', ({ id, file, line, col }) => javaLsp.requireReady(project(id).root).prepareRename(file, line, col));
+  h('javaLspRename', async ({ id, file, line, col, newName, openFiles }) => {
+    const root = project(id).root;
+    const edit = await javaLsp.requireReady(root).rename(file, line, col, newName);
+    return javaLsp.applyWorkspaceEdit(root, edit, { label: `重新命名為 ${newName}`, openFiles: Array.isArray(openFiles) ? openFiles : [] });
+  });
+  h('javaLspCodeActions', ({ id, file, line, col, endLine, endCol, diagnostics, only }) => (
+    javaLsp.requireReady(project(id).root).codeActions(file, line, col, endLine || line, endCol || col, { diagnostics: Array.isArray(diagnostics) ? diagnostics : [], only })
+  ));
+  h('javaLspCodeActionResolve', ({ id, action }) => (
+    javaLsp.requireReady(project(id).root).resolveCodeAction(action)
+  ));
+  h('javaLspExecuteCommand', async ({ id, command, arguments: args, label, openFiles }) => {
+    const root = project(id).root;
+    const { result, edits: captured } = await javaLsp.requireReady(root).executeCommand(command, args);
+    if (!captured.length) return { result, applied: null };
+    const merged = { files: [], renames: [] };
+    for (const e of captured) {
+      if (e && Array.isArray(e.files)) merged.files.push(...e.files);
+      if (e && Array.isArray(e.renames)) merged.renames.push(...e.renames);
+    }
+    const applied = javaLsp.applyWorkspaceEdit(root, merged, { label: label || command, openFiles: Array.isArray(openFiles) ? openFiles : [] });
+    return { result, applied };
+  });
+  h('javaLspApplyEdit', ({ id, edit, label, openFiles }) => (
+    javaLsp.applyWorkspaceEdit(project(id).root, edit, { label: label || '套用快速修正', openFiles: Array.isArray(openFiles) ? openFiles : [] })
+  ));
+  h('javaLspCallHierarchy', async ({ id, op, file, line, col, item }) => {
+    const root = project(id).root;
+    const client = javaLsp.requireReady(root);
+    if (op === 'prepare') {
+      const items = await client.callHierarchyPrepare(file, line, col);
+      return { items: javaLsp.enrichLocations(root, items) };
+    }
+    if (op === 'incoming') {
+      const incoming = await client.callHierarchyIncoming(item);
+      const froms = javaLsp.enrichLocations(root, incoming.map((c) => c.from));
+      return {
+        items: incoming.map((c, idx) => ({ from: froms[idx], fromRanges: c.fromRanges })),
+      };
+    }
+    if (op === 'outgoing') {
+      const outgoing = await client.callHierarchyOutgoing(item);
+      const tos = javaLsp.enrichLocations(root, outgoing.map((c) => c.to));
+      return {
+        items: outgoing.map((c, idx) => ({ to: tos[idx], fromRanges: c.fromRanges })),
+      };
+    }
+    return { items: [] };
+  });
+  h('javaLspWorkspaceSymbols', async ({ id, query }) => {
+    const root = project(id).root;
+    const items = await javaLsp.requireReady(root).workspaceSymbols(query);
+    return { items: javaLsp.enrichLocations(root, items) };
+  });
 
   // Git
   h('gitStatus', (id) => git.status(project(id).root, gitPath()));
@@ -506,6 +744,10 @@ exports.deactivate = () => {
   pendingCommand = null;
   if (runner) runner.dispose();
   runner = null;
+  if (javaLsp) javaLsp.stopAll().catch(() => {});
+  javaLsp = null;
+  if (bgCache) bgCache.dispose();
+  bgCache = null;
   for (const t of precompile.timers.values()) clearTimeout(t);
   precompile.timers.clear();
   javacd.stopAll();

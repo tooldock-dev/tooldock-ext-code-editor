@@ -11,6 +11,11 @@ const { execFile, execFileSync } = require('child_process');
 
 const WIN = process.platform === 'win32';
 const exe = (home, tool) => path.join(home, 'bin', WIN ? `${tool}.exe` : tool);
+const config = { managedDir: null };
+
+function configure({ managedDir } = {}) {
+  if (managedDir !== undefined) config.managedDir = managedDir || null;
+}
 
 /** 「1.8.0_392」→ 8，「21.0.2」→ 21，「17」→ 17 */
 function feature(version) {
@@ -104,6 +109,7 @@ const children = (dir, sub = '') => {
 function candidates() {
   const home = os.homedir();
   const c = [];
+  if (config.managedDir) c.push(...children(config.managedDir));
   if (process.env.JAVA_HOME) c.push(process.env.JAVA_HOME);
   for (const dir of (process.env.PATH || '').split(path.delimiter)) {
     const j = path.join(dir, WIN ? 'java.exe' : 'java');
@@ -149,4 +155,4 @@ async function discover(extra = []) {
     .map(({ real, ...j }) => j);
 }
 
-module.exports = { discover, inspect, feature, normalizeHome, exe };
+module.exports = { discover, inspect, feature, normalizeHome, exe, configure };

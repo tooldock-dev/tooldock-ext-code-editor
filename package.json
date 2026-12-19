@@ -130,6 +130,36 @@
           "title": "java 執行檔",
           "description": "反編譯 .class 用（java 或 JDK 資料夾）；留空時自動尋找"
         },
+        "codeEditor.javaLspAutoStart": {
+          "type": "boolean",
+          "default": false,
+          "title": "開啟 Java 檔案時自動啟動 Java LSP（jdt.ls）",
+          "description": "在背景啟動 Eclipse jdt.ls 提供型別精確的定義、參考、呼叫階層、即時錯誤、自動完成、懸停說明、重新命名與快速修正；關閉時可從狀態列或「Java 環境」手動啟動"
+        },
+        "codeEditor.javaLspPath": {
+          "type": "string",
+          "default": "",
+          "title": "Java LSP（jdt.ls）路徑",
+          "description": "jdt.ls 安裝資料夾、VS Code redhat.java-* 擴充資料夾，或 org.eclipse.equinox.launcher_*.jar；留空時自動偵測"
+        },
+        "codeEditor.javaLspJavaPath": {
+          "type": "string",
+          "default": "",
+          "title": "Java LSP 執行用 Java（需要 Java 21+）",
+          "description": "啟動 jdt.ls 本身使用的 Java 執行檔或資料夾（與專案本身的 JDK 無關）；留空時優先用 VS Code 內建 JRE 或本機 JDK 21+"
+        },
+        "codeEditor.javaLspVmArgs": {
+          "type": "string",
+          "default": "-Xmx1G",
+          "title": "Java LSP JVM 參數",
+          "description": "啟動 jdt.ls 時的 JVM 選項（以空白分隔，預設 -Xmx1G）"
+        },
+        "codeEditor.backgroundCacheWarmup": {
+          "type": "boolean",
+          "default": true,
+          "title": "背景自動預熱與清理快取",
+          "description": "切換專案時在背景建立符號索引與常駐 javac 快取，並定期清理過期或中斷殘留的快取檔"
+        },
         "codeEditor.terminal": {
           "type": "string",
           "default": "",

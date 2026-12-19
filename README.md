@@ -136,6 +136,14 @@ ToolDock 1.4.0 以上可以從擴充商店安裝。ToolDock 1.8.x 曾經內建�
   - **主控台**：顯示程式輸出（stderr 為紅色），可以輸入文字給 `System.in`；堆疊（`at a.b.C.m(C.java:12)`）可以點。
   - **Java 環境**（狀態列的 ☕，或面板的 ☕）：每個專案可以指定 JDK，例如舊專案用 JDK 8、新專案用 JDK 21；會自動找 `JAVA_HOME`、PATH、`/usr/lib/jvm`、`/Library/Java/JavaVirtualMachines`、`Program Files` 下各家的 JDK、SDKMAN、`~/.jdks`，也可以「加入 JDK…」。另外可以設定 VM 選項、程式參數、測試的 VM 選項、環境變數與工作資料夾。設定存在專案的 `.devloop/` 資料夾：JDK 寫在 `devloop.properties`（和 java-devloop 共用），其他寫在 `editor.properties`；`.devloop/run/` 自動加入 `.devloop/.gitignore`。
   - **附加偵錯器**：在 Java 環境輸入主機與連接埠（預設 `127.0.0.1:5005`，就是 java-devloop 啟動 Spring Boot 時開的偵錯埠），程式重新啟動後會自動重新附加。
+- **Java LSP（Eclipse jdt.ls，選用／背景啟用）**：
+  - 維持開啟專案即用與原本的 `javacd`／JDWP 編譯偵錯；在狀態列 `⚡ LSP` 或「Java 環境」可手動啟動，或開啟 `codeEditor.javaLspAutoStart` 在背景自動啟動。
+  - 自動偵測本機 VS Code／Insiders／Cursor／VSCodium 的 Red Hat Java 擴充、Homebrew `jdtls`、自訂路徑，也支援一鍵下載官方 `jdt.ls`。執行 `jdt.ls` 需要 Java 21+（與專案 JDK 獨立）。
+  - 提供即時診斷與問題面板、型別精確跳到定義（含 `jdt://` 函式庫與 JDK 原始碼唯讀分頁）、跳到實作、跳到型別定義、尋找參考、雙向呼叫階層（incoming／outgoing）、工作區符號與檔案大綱整合、自動完成（含 auto-import）、參數提示（Signature Help）、Markdown 懸停說明、跨檔案重新命名（`F2`）、快速修正（支援 `codeAction/resolve` 與 `workspace/executeCommand`）、整理 Import 與程式碼格式化。
+- **一鍵下載 JDK 與背景快取管理**：
+  - 「Java 環境」可一鍵下載官方 Eclipse Adoptium Temurin LTS JDK（`21`、`17`、`11`、`8`），解壓縮並自動註冊於擴充資料夾內，不會改動系統既有 JDK。
+  - 切換專案時在背景自動預熱符號索引與常駐 `javac`，啟動時背景清理中斷殘留暫存檔與超過 30 天的舊快取（設定 `codeEditor.backgroundCacheWarmup` 可開關）。
+  - 透過專案選單「⋯」→「快取與 Java 環境管理…」、狀態列 `⚡ LSP` 選單或「Java 環境」可檢視各類快取大小並分項／全部清除；清除時一律保留已下載的 JDK、官方 `jdt.ls` 程式本體與專案 `.devloop/*.properties` 設定檔。
 
 ## 會讀寫的檔案與執行的程式
 
@@ -146,7 +154,7 @@ ToolDock 1.4.0 以上可以從擴充商店安裝。ToolDock 1.8.x 曾經內建�
 - **反編譯**：開啟 `.class` 時執行 `java -jar vendor/cfr-0.152.jar <檔案> --silent true`（找 Java 時會執行 `java -version`，macOS 另外執行 `/usr/libexec/java_home`）；結果只顯示在分頁中，不寫入任何檔案。
 - **終端機**：按「在終端機開啟」時才執行，只開到專案資料夾內的資料夾。macOS 執行 `open -a <App> <資料夾>`；其他平台以那個資料夾為工作目錄啟動終端機程式（見「在終端機開啟」）。設定 `codeEditor.terminal` 填了執行檔路徑時，直接執行那個程式，不帶參數。
 - **Java 執行與偵錯**：按 ▶ 或快捷鍵時才執行。用專案指定的 JDK 執行 `javac`、`java`；Maven 專案第一次（或 `pom.xml` 改了）執行 `mvn dependency:build-classpath`（以那個 JDK 為 `JAVA_HOME`），會從 Maven 設定的儲存庫下載相依套件。編譯輸出寫到 `target/`（Maven）或 `.devloop/run/`；設定寫在專案的 `.devloop/`。偵錯時由擴充在 `127.0.0.1` 開一個隨機埠等程式連進來（JDWP），附加時只連到你輸入的主機與連接埠。JUnit 報表寫在暫存資料夾，讀完就刪除。
-- **網路**：除了上面 Maven 下載相依套件之外不連網。
+- **網路**：除了 Maven 下載相依套件，以及使用者主動點擊下載官方 `jdt.ls` 或 Eclipse Adoptium Temurin JDK 之外不連網。
 - **其他擴充**：分享 Markdown／CSV／JSON 時，把檔案內容（`tooldock.text`）或轉換後的表格（`tooldock.table`）交給你選的工具，交換包裡另外帶檔名與專案內的相對路徑。和 Git 工具互相開啟專案時透過平台的資料交換，格式是 Git 工具定義的 `git-tool.project`；交給 Git 工具的只有專案名稱與資料夾路徑。從 `.tdx` 交換檔收到的專案（別人分享的）不會在這裡開啟，請先用 Git 工具複製。
 
 ## 限制
@@ -180,6 +188,12 @@ macOS 以 `⌘`、Windows／Linux 以 `Ctrl` 表示。都可以在「鍵盤快�
 | 跳到定義／尋找所有參考 | `F12`／`⇧F12` | `F12`／`Shift+F12` |
 | 搜尋符號（整個專案、類別成員）／目前檔案的符號 | `⌘T`／`⇧⌘O` | `Ctrl+T`／`Ctrl+Shift+O` |
 | 呼叫階層（誰呼叫這個方法） | `⌥⇧H` | `Alt+Shift+H` |
+| Java LSP：自動完成／參數提示 | `⌃Space`／`⇧⌘Space` | `Ctrl+Space`／`Ctrl+Shift+Space` |
+| Java LSP：檢視型別與說明（Hover） | `⌥I` | `Alt+I` |
+| Java LSP：跳到實作／型別定義 | `⌘F12`／`⌥F12` | `Ctrl+F12`／`Alt+F12` |
+| Java LSP：重新命名符號／快速修正 | `F2`／`⌘.` | `F2`／`Ctrl+.` |
+| Java LSP：整理 Import／格式化 | `⌥⇧O`／`⌥⇧F` | `Alt+Shift+O`／`Alt+Shift+F` |
+| Java LSP：問題面板／上一個・下一個問題 | `⇧⌘M`／`⌥⇧F8`・`⌥F8` | `Ctrl+Shift+M`／`Alt+Shift+F8`・`Alt+F8` |
 | 回到上一個／前往下一個位置 | `⌃-`／`⌃⇧-` | `Alt+←`／`Alt+→` |
 | 切換行註解 | `⌘/` | `Ctrl+/` |
 | 切換自動換行 | `⌥Z` | `Alt+Z` |
@@ -217,6 +231,11 @@ macOS 以 `⌘`、Windows／Linux 以 `Ctrl` 表示。都可以在「鍵盤快�
 | `codeEditor.searchIndex` | true | 跨檔案搜尋使用字詞索引，先排除一定不含查詢字詞的檔案（規則運算式不適用） |
 | `codeEditor.gitPath` | （空白） | git 執行檔，留空時自動尋找 |
 | `codeEditor.javaPath` | （空白） | 反編譯用的 java 執行檔或 JDK 資料夾，留空時自動尋找；有設定時只用這個路徑 |
+| `codeEditor.javaLspAutoStart` | false | 開啟 Java 檔案時在背景自動啟動 Java LSP（`jdt.ls`） |
+| `codeEditor.javaLspPath` | （空白） | `jdt.ls` 安裝路徑（資料夾、VS Code `redhat.java-*` 或 launcher jar），留空時自動偵測 |
+| `codeEditor.javaLspJavaPath` | （空白） | 啟動 `jdt.ls` 用的 Java 執行環境（需 Java 21+），留空時自動尋找 |
+| `codeEditor.javaLspVmArgs` | `-Xmx1G` | 啟動 `jdt.ls` 的 JVM 參數 |
+| `codeEditor.backgroundCacheWarmup` | true | 切換專案時在背景預熱索引與常駐 `javac`，並定期清理過期或殘留快取 |
 
 ## 測試
 
@@ -282,6 +301,7 @@ backend/
   search-worker.js  搜尋 worker：一次處理一批檔案
   ignore.js     搜尋範圍：搜尋排除設定與 .gitignore 規則
   edits.js      改寫檔案前的備份與復原
+  cache.js      背景快取預熱、殘留與過期清理、分項／全部清除快取
   symbols.js    索引：定義（跳到定義、符號搜尋）、每個檔案的字詞（搜尋篩選、找呼叫者）
   decompile.js  .class 反編譯（CFR），找 Java
   classfile.js  .class 解析，沒有 Java 時顯示類別結構
@@ -289,6 +309,7 @@ backend/
   project.js    接收 Git 工具的專案交換格式 git-tool.project
   java/
     jdks.js     找電腦上的 JDK、讀版本
+    jdk-install.js  一鍵下載官方 Eclipse Adoptium Temurin LTS JDK
     props.js    專案的 .devloop 設定（JDK、VM 選項、程式參數）
     build.js    javac 增量編譯（不執行 mvn）
     maven.js    Maven 相依套件同步（mvn dependency:build-classpath 與快取）
@@ -297,11 +318,16 @@ backend/
     run.js      執行 main 與 JUnit、偵錯啟動、附加、主控台
     jdwp.js     JDWP 協定用戶端（不依賴套件）
     debugger.js 中斷點、步進、堆疊、變數與物件展開
+    lsp-rpc.js  LSP JSON-RPC 2.0 分框連線
+    lsp-install.js  Eclipse jdt.ls 偵測、Java 21+ 選擇與一鍵下載
+    lsp-client.js   jdt.ls 用戶端與 LSP 轉換工具
+    lsp-manager.js  專案 LSP 生命週期、路徑正規化與安全寫回 WorkspaceEdit
 ui/
   index.html    畫面
   app.css       樣式（含深淺色語法顏色與差異配色）
   app.js        專案、檔案樹、編輯器、分頁、尋找取代、跨檔案搜尋、符號搜尋、呼叫階層、Git、差異比對、還原與檔案歷史
-  java.js       Java 行號列（▶、中斷點）、執行面板（主控台、偵錯、測試）、Java 環境
+  java.js       Java 行號列（▶、中斷點）、執行面板（主控台、偵錯、測試、問題）、Java 環境與快取管理
+  java-lsp.js   Java LSP 介面（診斷、定義／實作／型別定義、補完、參數提示、Hover、重構、格式化、問題面板）
   code-core.js  純函式：語言判斷、高亮分行、縮排、註解、Myers 差異比對、搜尋與取代、檔案篩選樣式、定義規則與排序
 vendor/
   cfr-0.152.jar CFR 反編譯器（MIT 授權，見 vendor/README.md 與 CFR-LICENSE.txt）

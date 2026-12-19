@@ -8,7 +8,7 @@ const path = require('path');
 const read = (rel) => fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
 
 test('畫面呼叫的每個後端方法都有註冊', () => {
-  const ui = ['ui/app.js', 'ui/pdf-view.js'].map(read).join('\n');
+  const ui = ['ui/app.js', 'ui/java.js', 'ui/java-lsp.js', 'ui/pdf-view.js'].map(read).join('\n');
   const called = new Set([...ui.matchAll(/td\.invoke\(\s*'([A-Za-z0-9_]+)'/g)].map((m) => m[1]));
   // readDoc 依副檔名選 'decompile' 或 'read'
   for (const m of ui.matchAll(/td\.invoke\([^)]*\?\s*'([A-Za-z0-9_]+)'\s*:\s*'([A-Za-z0-9_]+)'/g)) { called.add(m[1]); called.add(m[2]); }
