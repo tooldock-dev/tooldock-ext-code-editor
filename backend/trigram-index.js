@@ -664,8 +664,21 @@ class TrigramIndex {
     this.links = nl;
   }
 
-  /** 新增或更新一個檔案；若傳入 text 則同時索引並寫入記憶體 LRU 快取 */
-  addOrUpdate(rel, { text = null, mtime = 0, readOnly = '', link = false, unknown = false, cacheText = true } = {}) {
+  /**
+   * 新增或更新一個檔案；若傳入 preKeys（worker 已萃取好的 { ascii, cjk }），
+   * 即使 text === null 也能建立 Trigram 倒排表，並省去主執行緒重跑 extractKeysFromText。
+   * deferCompact 為 true 時不觸發自動 compact()（供批次冷建置結束後一次壓縮）。
+   */
+  addOrUpdate(rel, {
+    text = null,
+    mtime = 0,
+    readOnly = '',
+    link = false,
+    unknown = false,
+    cacheText = true,
+    preKeys = null,
+    deferCompact = false,
+  } = {}) {
     // 若已存在，標記舊 docId 死亡（tombstone）
     const oldId = this.idByRel.get(rel);
     if (oldId !== undefined) {
@@ -679,32 +692,57 @@ class TrigramIndex {
     this.links[docId] = link ? 1 : 0;
     this.aliveCount++;
 
-    if (unknown || text === null) {
+    if (unknown || (!preKeys && text === null)) {
       this.unknownIds.add(docId);
       if (text === null) this.cache.delete(rel);
       else if (cacheText) this.cache.set(rel, { text, mtime, readOnly });
       return docId;
     }
 
-    const keys = extractKeysFromText(text);
+    const keys = preKeys || extractKeysFromText(text);
     if (!keys) {
       this.unknownIds.add(docId);
     } else {
-      for (const k of keys.ascii) {
-        let arr = this.dirtyAscii.get(k);
-        if (!arr) { arr = []; this.dirtyAscii.set(k, arr); }
-        arr.push(docId);
+      const ascii = keys.ascii;
+      if (ascii) {
+        if (typeof ascii.length === 'number') {
+          for (let i = 0; i < ascii.length; i++) {
+            const k = ascii[i];
+            let arr = this.dirtyAscii.get(k);
+            if (!arr) { arr = []; this.dirtyAscii.set(k, arr); }
+            arr.push(docId);
+          }
+        } else {
+          for (const k of ascii) {
+            let arr = this.dirtyAscii.get(k);
+            if (!arr) { arr = []; this.dirtyAscii.set(k, arr); }
+            arr.push(docId);
+          }
+        }
       }
-      for (const k of keys.cjk) {
-        let arr = this.dirtyCjk.get(k);
-        if (!arr) { arr = []; this.dirtyCjk.set(k, arr); }
-        arr.push(docId);
+      const cjk = keys.cjk;
+      if (cjk) {
+        if (typeof cjk.length === 'number') {
+          for (let i = 0; i < cjk.length; i++) {
+            const k = cjk[i];
+            let arr = this.dirtyCjk.get(k);
+            if (!arr) { arr = []; this.dirtyCjk.set(k, arr); }
+            arr.push(docId);
+          }
+        } else {
+          for (const k of cjk) {
+            let arr = this.dirtyCjk.get(k);
+            if (!arr) { arr = []; this.dirtyCjk.set(k, arr); }
+            arr.push(docId);
+          }
+        }
       }
       this.dirtyDocs.set(docId, true);
     }
 
-    if (cacheText) this.cache.set(rel, { text, mtime, readOnly });
-    this._maybeCompact();
+    if (text !== null && cacheText) this.cache.set(rel, { text, mtime, readOnly });
+    else if (text === null) this.cache.delete(rel);
+    if (!deferCompact) this._maybeCompact();
     return docId;
   }
 

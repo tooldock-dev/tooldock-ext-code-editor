@@ -189,3 +189,28 @@ test('端到端：Regex 與中文搜尋在 Trigram＋內容快取下與無索引
   assert.equal(fs.existsSync(jsonFile), false);
   assert.equal(fs.existsSync(triFile), false);
 }));
+
+test('searchCacheBytes = 0（停用記憶體快取）：平行冷建置仍完整建立 Trigram 索引並正確剪枝', () => withTmp(async (dir) => {
+  const dataDir = path.join(dir, 'data');
+  const proj = path.join(dir, 'proj');
+  symbols.configure({ dataDir, watch: false, searchCacheBytes: 0 });
+  try {
+    // >= 200 檔以觸發 index-worker.js 平行建置路徑
+    for (let i = 0; i < 220; i++) {
+      const marker = i === 17 || i === 180 ? 'UniqueTrigramNeedle' : 'CommonFillerToken';
+      write(proj, `src/F${i}.java`, `public class F${i} { void m() { String s = "${marker}"; } }\n`);
+    }
+    const scope = { exclude: '', patterns: '', gitignore: false };
+    await symbols.refresh(proj, scope);
+    const st = symbols.indexStats(proj);
+    assert.ok(st.trigram.asciiKeys > 0, `停用快取仍應建立 ASCII trigram：${JSON.stringify(st.trigram)}`);
+    assert.equal(st.trigram.cacheBytes, 0, '停用快取時記憶體內容快取應為 0');
+    const idx = await symbols.wordFilter(proj, scope);
+    const fast = await search.search(proj, { query: 'UniqueTrigramNeedle', caseSens: true }, scope, null, idx);
+    assert.equal(fast.total, 2);
+    assert.equal(fast.indexed, true);
+    assert.ok(fast.pruned >= 210, `應該剪枝大多數檔案，實際 pruned=${fast.pruned}`);
+  } finally {
+    symbols.configure({ searchCacheBytes: 128 * 1024 * 1024 });
+  }
+}));

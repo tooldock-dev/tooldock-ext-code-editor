@@ -477,7 +477,7 @@ async function buildNow({ file: targetFile, jdk, tests = false, rebuild = false,
   let dirtyTest = [];
   let checkResources = false;
 
-  const needFullScan = tracker.full || !tracker.watcher || !mainEntries.length || (needTestCheck && !testEntries.length);
+  const needFullScan = tracker.full || !tracker.watcher || !outputsExist || !mainEntries.length || (needTestCheck && !testEntries.length);
   if (needFullScan) {
     const prevMain = mainEntries;
     const prevTest = testEntries;

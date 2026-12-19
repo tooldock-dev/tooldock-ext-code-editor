@@ -74,70 +74,64 @@ const stats = { parsedFiles: 0, parseMs: 0 };
 
 /* ───────────── 同步更新 symByName / symByOwner / trigram ───────────── */
 
+/** 改用 Map<lowerKey, Set<rel>>：零 wrapper 物件，每個檔案同名符號只記一筆 rel */
 function indexSymbolsForFile(idx, rel, entry) {
-  if (!entry.syms || !entry.syms.length) return;
-  const family = entry.family;
-  for (let i = 0; i < entry.syms.length; i++) {
-    const sym = entry.syms[i];
+  const syms = entry.syms;
+  if (!syms || !syms.length) return;
+  for (let i = 0; i < syms.length; i++) {
+    const sym = syms[i];
     const nk = String(sym[0]).toLowerCase();
-    let list = idx.symByName.get(nk);
-    if (!list) { list = []; idx.symByName.set(nk, list); }
-    list.push({ rel, sym, family });
+    let set = idx.symByName.get(nk);
+    if (!set) { set = new Set(); idx.symByName.set(nk, set); }
+    set.add(rel);
     const owner = sym[5];
     if (owner) {
       const ok = String(owner).toLowerCase();
-      let olist = idx.symByOwner.get(ok);
-      if (!olist) { olist = []; idx.symByOwner.set(ok, olist); }
-      olist.push({ rel, sym, family });
+      let oset = idx.symByOwner.get(ok);
+      if (!oset) { oset = new Set(); idx.symByOwner.set(ok, oset); }
+      oset.add(rel);
     }
   }
 }
 
 function unindexSymbolsForFile(idx, rel, prev) {
-  if (!prev || !prev.syms || !prev.syms.length) return;
-  const seenNames = new Set();
-  const seenOwners = new Set();
-  for (let i = 0; i < prev.syms.length; i++) {
-    const sym = prev.syms[i];
+  const syms = prev && prev.syms;
+  if (!syms || !syms.length) return;
+  for (let i = 0; i < syms.length; i++) {
+    const sym = syms[i];
     const nk = String(sym[0]).toLowerCase();
-    if (!seenNames.has(nk)) {
-      seenNames.add(nk);
-      const list = idx.symByName.get(nk);
-      if (list) {
-        const next = list.filter((x) => x.rel !== rel);
-        if (next.length) idx.symByName.set(nk, next);
-        else idx.symByName.delete(nk);
-      }
+    const set = idx.symByName.get(nk);
+    if (set) {
+      set.delete(rel);
+      if (!set.size) idx.symByName.delete(nk);
     }
     const owner = sym[5];
     if (owner) {
       const ok = String(owner).toLowerCase();
-      if (!seenOwners.has(ok)) {
-        seenOwners.add(ok);
-        const olist = idx.symByOwner.get(ok);
-        if (olist) {
-          const next = olist.filter((x) => x.rel !== rel);
-          if (next.length) idx.symByOwner.set(ok, next);
-          else idx.symByOwner.delete(ok);
-        }
+      const oset = idx.symByOwner.get(ok);
+      if (oset) {
+        oset.delete(rel);
+        if (!oset.size) idx.symByOwner.delete(ok);
       }
     }
   }
 }
 
-function setFileEntry(idx, rel, entry, { text = null, readOnly = '', unknown = false, updateTrigram = true } = {}) {
+function setFileEntry(idx, rel, entry, { text = null, readOnly = '', unknown = false, updateTrigram = true, preKeys = null, deferCompact = false } = {}) {
   const prev = idx.files.get(rel);
   if (prev) unindexSymbolsForFile(idx, rel, prev);
   idx.files.set(rel, entry);
   indexSymbolsForFile(idx, rel, entry);
   if (updateTrigram) {
     idx.trigram.addOrUpdate(rel, {
-      text: unknown ? null : text,
+      text,
       mtime: entry.mtime,
       readOnly,
       link: !!entry.link,
       unknown,
       cacheText: config.searchCacheBytes > 0,
+      preKeys,
+      deferCompact,
     });
   }
 }
@@ -432,7 +426,9 @@ async function scanDir(idx, root, scope, ignore, start) {
         const entry = { mtime: r.mtime, size: r.size, family: r.family, syms: r.syms, words: r.words, link: !!r.link };
         stats.parsedFiles++;
         stats.parseMs += r.parseMs;
-        setFileEntry(idx, r.rel, entry, { text: r.text, readOnly: r.readOnly, unknown: r.unknown });
+        const preKeys = r.keysOverflow || r.unknown ? null : { ascii: r.asciiKeys, cjk: r.cjkKeys };
+        const isUnknown = r.unknown || r.keysOverflow;
+        setFileEntry(idx, r.rel, entry, { text: r.text, readOnly: r.readOnly, unknown: isUnknown, preKeys, deferCompact: true });
         parsed++;
       }
     } else {
@@ -440,14 +436,14 @@ async function scanDir(idx, root, scope, ignore, start) {
         if (i % 200 === 199) await tick();
         const [rel, abs, mtime, size, link] = toParse[i];
         const p = parseFile(abs, rel, { mtimeMs: mtime, size }, link);
-        setFileEntry(idx, rel, p.entry, { text: p.text, readOnly: p.readOnly, unknown: p.unknown });
+        setFileEntry(idx, rel, p.entry, { text: p.text, readOnly: p.readOnly, unknown: p.unknown, deferCompact: true });
         parsed++;
       }
     }
   }
   const removed = removeUnder(idx, start, alive);
   if (!start) idx.triReady = true;
-  if (idx.trigram.dirtyDocs.size) idx.trigram.compact();
+  if (idx.trigram.dirtyDocs.size || idx.trigram.relById.length !== idx.trigram.aliveCount) idx.trigram.compact();
   return { parsed, removed };
 }
 
@@ -525,15 +521,20 @@ async function definitions(root, scopeArg, { name, ci = false, skip = [] }) {
   const st = await refresh(root, scopeArg);
   const idx = indexes.get(root);
   const skipSet = new Set(skip);
-  const bucket = idx.symByName.get(name.toLowerCase());
+  const wantLower = name.toLowerCase();
+  const relSet = idx.symByName.get(wantLower);
   const items = [];
-  if (bucket) {
-    for (let i = 0; i < bucket.length; i++) {
-      const { rel, sym: s, family } = bucket[i];
+  if (relSet) {
+    for (const rel of relSet) {
       if (skipSet.has(rel)) continue;
-      if (!ci && s[0] !== name) continue;
-      items.push({ rel, file: path.join(root, rel), name: s[0], kind: s[1], line: s[2], col: s[3], text: s[4], owner: s[5] || '', family });
-      if (items.length >= MAX_RESULTS) return { items, stats: st, truncated: true };
+      const f = idx.files.get(rel);
+      if (!f) continue;
+      for (let i = 0; i < f.syms.length; i++) {
+        const s = f.syms[i];
+        if (ci ? s[0].toLowerCase() !== wantLower : s[0] !== name) continue;
+        items.push({ rel, file: path.join(root, rel), name: s[0], kind: s[1], line: s[2], col: s[3], text: s[4], owner: s[5] || '', family: f.family });
+        if (items.length >= MAX_RESULTS) return { items, stats: st, truncated: true };
+      }
     }
   }
   return { items, stats: st };
@@ -591,31 +592,65 @@ async function workspaceSymbols(root, scopeArg, { query = '', skip = [], limit =
   const all = [];
 
   if (pq.owner) {
-    // 僅掃描符合 owner 分數 >= 600 的唯一類別名稱
-    for (const [ownerKey, bucket] of idx.symByOwner) {
-      if (!bucket.length) continue;
-      const ownerName = bucket[0].sym[5] || ownerKey;
-      const oScore = C.fuzzyScore(ownerName, pq.owner);
-      if (oScore < 600) continue;
-      for (let i = 0; i < bucket.length; i++) {
-        const { rel, sym: s, family } = bucket[i];
-        if (skipSet.has(rel)) continue;
+    // 先對唯一小寫 owner 鍵做子序列預篩（保留 camelCase 判斷交給精確 fuzzyScore）
+    const oLower = pq.owner.toLowerCase();
+    const ownerSubseq = (key) => {
+      let j = 0;
+      for (let i = 0; i < key.length && j < oLower.length; i++) {
+        if (key.charCodeAt(i) === oLower.charCodeAt(j)) j++;
+      }
+      return j === oLower.length;
+    };
+    const candRels = new Set();
+    const matchedOwners = new Set();
+    for (const [ownerKey, relSet] of idx.symByOwner) {
+      if (!ownerSubseq(ownerKey)) continue;
+      matchedOwners.add(ownerKey);
+      for (const rel of relSet) if (!skipSet.has(rel)) candRels.add(rel);
+    }
+    const ownerScoreCache = new Map();
+    for (const rel of candRels) {
+      const f = idx.files.get(rel);
+      if (!f) continue;
+      for (let i = 0; i < f.syms.length; i++) {
+        const s = f.syms[i];
+        if (!s[5] || !matchedOwners.has(s[5].toLowerCase())) continue;
         if (kindSet && !kindSet.has(s[1])) continue;
-        // 類別名稱大小寫可能不同，精確再算一次
-        const exactO = s[5] === ownerName ? oScore : C.fuzzyScore(s[5], pq.owner);
-        if (exactO < 600) continue;
+        let oScore = ownerScoreCache.get(s[5]);
+        if (oScore === undefined) {
+          oScore = C.fuzzyScore(s[5], pq.owner);
+          ownerScoreCache.set(s[5], oScore);
+        }
+        if (oScore < 600) continue;
         const nm = pq.name ? C.fuzzyScore(s[0], pq.name) : 500;
         if (nm < 0) continue;
-        all.push({ rel, s, family, score: nm + exactO / 10 });
+        all.push({ rel, s, family: f.family, score: nm + oScore / 10 });
       }
     }
   } else {
-    // 依唯一名稱鍵做 fuzzyScore（避免對重複出現的同名符號重複評分）
+    // 先對唯一小寫名稱鍵做模糊快篩（只有可能符合的名稱才展開 rel 與評分）
+    const qLower = pq.name.toLowerCase();
+    const subseqMatch = (key) => {
+      let j = 0;
+      for (let i = 0; i < key.length && j < qLower.length; i++) {
+        if (key.charCodeAt(i) === qLower.charCodeAt(j)) j++;
+      }
+      return j === qLower.length;
+    };
+    const candRels = new Set();
+    const matchedNames = new Set();
+    for (const [nk, relSet] of idx.symByName) {
+      if (!subseqMatch(nk)) continue;
+      matchedNames.add(nk);
+      for (const rel of relSet) if (!skipSet.has(rel)) candRels.add(rel);
+    }
     const scoreByExactName = new Map();
-    for (const [, bucket] of idx.symByName) {
-      for (let i = 0; i < bucket.length; i++) {
-        const { rel, sym: s, family } = bucket[i];
-        if (skipSet.has(rel)) continue;
+    for (const rel of candRels) {
+      const f = idx.files.get(rel);
+      if (!f) continue;
+      for (let i = 0; i < f.syms.length; i++) {
+        const s = f.syms[i];
+        if (!matchedNames.has(s[0].toLowerCase())) continue;
         if (kindSet && !kindSet.has(s[1])) continue;
         let score = scoreByExactName.get(s[0]);
         if (score === undefined) {
@@ -623,7 +658,7 @@ async function workspaceSymbols(root, scopeArg, { query = '', skip = [], limit =
           scoreByExactName.set(s[0], score);
         }
         if (score < 0) continue;
-        all.push({ rel, s, family, score });
+        all.push({ rel, s, family: f.family, score });
       }
     }
   }
