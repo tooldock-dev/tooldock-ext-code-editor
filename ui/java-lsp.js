@@ -933,7 +933,7 @@
       groups.get(p.file).push(p);
     }
     box.innerHTML = [...groups].map(([file, items]) => (
-      `<div class="pb-grp"><div class="pb-file" title="${esc(file)}">${esc(basename(file))}<span class="pb-dir">${esc(dirname(items[0].rel))}</span><span class="pb-cnt">${items.length}</span></div>`
+      `<div class="pb-grp"><div class="pb-file" title="${esc(file)}"><span class="pb-name">${esc(basename(file))}</span><span class="pb-dir">${esc(dirname(items[0].rel))}</span><span class="pb-cnt">${items.length}</span></div>`
       + items.map((p) => (
         `<div class="pb-row" data-file="${esc(p.file)}" data-line="${p.line}" data-col="${p.col}" title="${esc(p.message)}">`
         + `<span class="pb-sev ${esc(p.severity)}">${p.severity === 'error' ? '✖' : p.severity === 'warning' ? '⚠' : 'ℹ'}</span>`

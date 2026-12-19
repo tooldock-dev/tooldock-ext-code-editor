@@ -39,6 +39,54 @@ test('跨檔案搜尋：排除清單、包含／排除樣式、略過二進位�
   assert.deepEqual((await search.search(dir, { query: '' }, '')).files, []);
 }));
 
+test('跨檔案搜尋：限定資料夾與單層／多層深度限制（含索引一致性、不存在資料夾與路徑檢查）', () => withTmp(async (dir) => {
+  const symbols = require('../backend/symbols');
+  write(dir, 'root.js', 'needle\n');
+  write(dir, 'src/a.js', 'needle\n');
+  write(dir, 'src/a.txt', 'needle\n');
+  write(dir, 'src/sub/b.js', 'needle\n');
+  write(dir, 'src/sub/deep/c.js', 'needle\n');
+  write(dir, 'src2/other.js', 'needle\n');
+  write(dir, 'ignored/x.js', 'needle\n');
+  const scope = { exclude: 'ignored', patterns: '', gitignore: false };
+  const rels = async (opts, index = null) => (await search.search(dir, { query: 'needle', ...opts }, scope, null, index)).files.map((f) => f.rel).sort();
+
+  assert.deepEqual(await rels({ dir: '', maxDepth: 1 }), ['root.js']);
+  assert.deepEqual(await rels({ dir: '', maxDepth: 2 }), ['root.js', 'src/a.js', 'src/a.txt', 'src2/other.js']);
+  assert.deepEqual(await rels({ dir: 'src', maxDepth: 1 }), ['src/a.js', 'src/a.txt']);
+  assert.deepEqual(await rels({ dir: 'src/', maxDepth: 2 }), ['src/a.js', 'src/a.txt', 'src/sub/b.js']);
+  assert.deepEqual(await rels({ dir: 'src', maxDepth: 3 }), ['src/a.js', 'src/a.txt', 'src/sub/b.js', 'src/sub/deep/c.js']);
+  assert.deepEqual(await rels({ dir: 'src', maxDepth: 2, include: '*.js' }), ['src/a.js', 'src/sub/b.js']);
+  assert.deepEqual(await rels({ dir: 'src', maxDepth: 2, exclude: '*.txt' }), ['src/a.js', 'src/sub/b.js']);
+  assert.deepEqual(await rels({ dir: 'ignored', maxDepth: 0 }), []);
+
+  // 不存在的資料夾
+  const miss = await search.search(dir, { query: 'needle', dir: 'no-such-dir', maxDepth: 1 }, scope);
+  assert.deepEqual(miss.files, []);
+  assert.equal(miss.missingDir, 'no-such-dir');
+
+  // 跳出專案根目錄
+  await assert.rejects(search.search(dir, { query: 'needle', dir: '../outside' }, scope), /專案內/);
+
+  // 索引結果與無索引完全一致
+  await symbols.refresh(dir, scope);
+  const idx = await symbols.wordFilter(dir, scope);
+  try {
+    assert.ok(idx, '已建立索引');
+    for (const opts of [
+      { dir: '', maxDepth: 1 },
+      { dir: 'src', maxDepth: 1 },
+      { dir: 'src', maxDepth: 2 },
+      { dir: 'src', maxDepth: 3, include: '*.js' },
+      { dir: 'ignored', maxDepth: 0 },
+    ]) {
+      assert.deepEqual(await rels(opts, idx), await rels(opts, null), JSON.stringify(opts));
+    }
+  } finally {
+    symbols.forget(dir);
+  }
+}));
+
 test('跨檔案搜尋：先讀前段判斷二進位，文字檔讀完整內容；已知二進位副檔名不開檔', () => withTmp(async (dir) => {
   write(dir, 'long.txt', `${'x'.repeat(20000)}\nfoo\n`); // 符合處在 8 KB 之後
   write(dir, 'exact.txt', `${'y'.repeat(7996)}foo\n`); // 剛好 8000 位元組

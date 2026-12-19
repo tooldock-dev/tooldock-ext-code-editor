@@ -223,6 +223,31 @@ test('檔案篩選：名稱、資料夾、根目錄路徑、** 與大括號', ()
   assert.ok(f('SRC/')('src/b.ts'), '不分大小寫');
 });
 
+test('搜尋範圍：資料夾正規化與單層／多層深度篩選', () => {
+  assert.equal(C.normalizeSearchDir(''), '');
+  assert.equal(C.normalizeSearchDir(' ./src\\app/ '), 'src/app');
+  assert.equal(C.normalizeSearchDir('///src//./lib///'), 'src/lib');
+  assert.equal(C.normalizeSearchDir('../secret'), null);
+  assert.equal(C.normalizeSearchDir('src/../../x'), null);
+  assert.equal(C.normalizeSearchDepth(0), 0);
+  assert.equal(C.normalizeSearchDepth(-2), 0);
+  assert.equal(C.normalizeSearchDepth(''), 0);
+  assert.equal(C.normalizeSearchDepth(1), 1);
+  assert.equal(C.normalizeSearchDepth(2.9), 2);
+  assert.equal(C.normalizeSearchDepth(999), 99);
+
+  const list = ['root.js', 'src/a.js', 'src/b/c.js', 'src/b/d/e.js', 'src/b/d/f/g.js', 'src2/h.js'];
+  const pick = (dir, depth) => list.filter(C.dirDepthFilter(dir, depth));
+  assert.deepEqual(pick('', 0), list, '根目錄不限層數');
+  assert.deepEqual(pick('', 1), ['root.js'], '根目錄單層');
+  assert.deepEqual(pick('', 2), ['root.js', 'src/a.js', 'src2/h.js'], '根目錄 2 層');
+  assert.deepEqual(pick('src/', 0), ['src/a.js', 'src/b/c.js', 'src/b/d/e.js', 'src/b/d/f/g.js']);
+  assert.deepEqual(pick('src', 1), ['src/a.js'], 'src 單層不含 src2');
+  assert.deepEqual(pick('./src\\', 2), ['src/a.js', 'src/b/c.js'], 'src 2 層');
+  assert.deepEqual(pick('src', 3), ['src/a.js', 'src/b/c.js', 'src/b/d/e.js'], 'src 3 層');
+  assert.deepEqual(pick('../x', 0), [], '跳出專案回傳空');
+});
+
 const syms = (text, lang) => C.symbolsIn(text, lang).map((s) => `${s.kind}:${s.name}@${s.line}`);
 
 test('定義：JavaScript／TypeScript 的函式、類別、方法、變數，呼叫與控制敘述不算', () => {

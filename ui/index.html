@@ -75,9 +75,31 @@
         </div>
         <div class="srow">
           <span class="tw-pad"></span>
-          <button class="linkish" id="sMoreBtn">▸ 檔案篩選</button>
+          <button class="linkish" id="sMoreBtn">▸ 搜尋範圍與篩選</button>
+        </div>
+        <div id="sScopeBar" hidden>
+          <span class="sscope-txt" id="sScopeTxt"></span>
+          <button class="ib xs" id="sScopeClear" title="清除資料夾與層數限制">✕</button>
         </div>
         <div id="sMore" hidden>
+          <div class="sdir-row">
+            <input id="sDir" placeholder="限定資料夾：例如 src/app（留空為整個專案）" spellcheck="false" autocomplete="off">
+            <button class="ib sm" id="sDirPick" title="選擇資料夾">📁</button>
+            <button class="ib sm" id="sDirClear" title="清除資料夾限制" hidden>✕</button>
+          </div>
+          <div class="sdepth-row">
+            <label for="sDepth">層數</label>
+            <select id="sDepth" title="限制搜尋的資料夾深度">
+              <option value="0">不限（所有子資料夾）</option>
+              <option value="1">單層（僅此資料夾）</option>
+              <option value="2">2 層（含 1 層子資料夾）</option>
+              <option value="3">3 層（含 2 層子資料夾）</option>
+              <option value="4">4 層</option>
+              <option value="5">5 層</option>
+              <option value="custom">自訂層數…</option>
+            </select>
+            <input id="sDepthNum" type="number" min="1" max="99" value="2" title="最多搜尋幾層（1＝僅此資料夾）" hidden>
+          </div>
           <input id="sInclude" placeholder="要包含的檔案：*.js, src/" spellcheck="false" autocomplete="off">
           <input id="sExclude" placeholder="要排除的檔案：*.min.js, test" spellcheck="false" autocomplete="off">
           <label class="scheck" title="「搜尋排除」與「搜尋時套用 .gitignore」在擴充設定裡調整"><input type="checkbox" id="sUseIgnore" checked> 套用搜尋排除設定與 .gitignore</label>

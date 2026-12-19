@@ -643,6 +643,44 @@
     return (rel) => (!inc.length || inc.some((r) => r.test(rel))) && !exc.some((r) => r.test(rel));
   }
 
+  /**
+   * 整理搜尋限定資料夾（相對專案根目錄，分隔字元為 /）；空字串代表專案根目錄。
+   * 含有 ..（試圖跳出專案）時回傳 null。
+   */
+  function normalizeSearchDir(dir) {
+    const raw = String(dir || '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+|\/+$/g, '');
+    if (!raw) return '';
+    const parts = raw.split('/').filter((s) => s && s !== '.');
+    if (parts.some((s) => s === '..')) return null;
+    return parts.join('/');
+  }
+
+  /** 整理搜尋層數限制：0 代表不限，1 代表僅單層，2 以上代表最多幾層（上限 99） */
+  function normalizeSearchDepth(depth) {
+    const n = Number(depth);
+    if (!Number.isFinite(n) || n < 1) return 0;
+    return Math.min(99, Math.floor(n));
+  }
+
+  /** 資料夾與層數限制 → (rel) => 是否在範圍內 */
+  function dirDepthFilter(dir, maxDepth) {
+    const d = normalizeSearchDir(dir);
+    if (d === null) return () => false;
+    const depth = normalizeSearchDepth(maxDepth);
+    if (!d && !depth) return () => true;
+    const prefix = d ? `${d}/` : '';
+    return (rel) => {
+      const r = String(rel || '').replace(/\\/g, '/');
+      if (prefix && !r.startsWith(prefix)) return false;
+      const sub = prefix ? r.slice(prefix.length) : r;
+      if (!sub) return false;
+      if (!depth) return true;
+      let slashes = 0;
+      for (let i = 0; i < sub.length; i++) if (sub.charCodeAt(i) === 47 && ++slashes >= depth) return false;
+      return true;
+    };
+  }
+
   /* ───────────── 符號（跳到定義） ───────────── */
 
   /**
@@ -1951,6 +1989,7 @@
     indent, newline, toggleComment, toLines, diffLines, sideBySide, unified, fold, diffStats,
     hunks, revertHunk, sameHunk,
     searchRegex, findInText, expandReplacement, applyReplacements, splitList, globRegex, pathFilter,
+    normalizeSearchDir, normalizeSearchDepth, dirDepthFilter,
     symbolsIn, symbolFamily, symbolCaseInsensitive, wordAt, importHints, rankDefinitions, joinPath,
     comboFromEvent, normalizeCombo, comboLabel, comboProblem, reservedBy, resolveKeymap, sameKeys,
     selFrom, selTo, normalizeSels, primaryOf, editSels, insertAtSels, deleteAtSels, newlineAtSels, indentSels,

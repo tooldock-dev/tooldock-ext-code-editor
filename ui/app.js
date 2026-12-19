@@ -1454,6 +1454,10 @@ async function loadProject(id, state) {
     srch.running = false; // 舊的 runSearch 因 seq 不同不會再重設
     td.invoke('cancelSearch').catch(() => {});
   }
+  $('#sDir').value = '';
+  srch.maxDepth = 0;
+  srch.depthCustom = false;
+  syncSearchForm();
   renderSearch();
   renderProjects();
   const s = state !== undefined ? state : await td.invoke('selectProject', st.pid);
@@ -1461,6 +1465,10 @@ async function loadProject(id, state) {
   if (window.JavaLspUI) window.JavaLspUI.onProjectSwitch(st.pid);
   if (window.LspUI) window.LspUI.onProjectSwitch(st.pid);
   if (!st.pid) { renderTree(); renderGit(); return; }
+  $('#sDir').value = s && typeof s.searchDir === 'string' ? s.searchDir : '';
+  srch.maxDepth = C.normalizeSearchDepth(s && s.searchDepth);
+  srch.depthCustom = srch.maxDepth > 5;
+  syncSearchForm();
   st.mdModes = s && s.mdModes && typeof s.mdModes === 'object' ? { ...s.mdModes } : {};
   if (s && Array.isArray(s.expanded)) for (const r of s.expanded) st.tree.expanded.add(r);
   if (s && s.side) setSide(s.side);
@@ -2099,6 +2107,8 @@ async function saveState() {
     tabs: st.tabs.filter((t) => (t.kind === 'file' || t.kind === 'image' || t.kind === 'pdf') && t.file && relOf(t.file) !== null && !t.preview).map((t) => relOf(t.file)),
     active: a && a.file ? relOf(a.file) : null,
     side: st.side,
+    searchDir: $('#sDir').value.trim(),
+    searchDepth: srch.maxDepth,
     // 只記專案裡的檔案（相對路徑），最多 200 筆
     mdModes: Object.fromEntries(Object.entries(st.mdModes).filter(([k]) => !/^(\/|[a-z]:[\\/])/i.test(k)).slice(-200)),
     // Java 中斷點：專案相對路徑 → 行號
@@ -2111,7 +2121,7 @@ function renderRecent() {
   const box = $('#recentBox');
   const recent = (st.info && st.info.recent) || [];
   box.innerHTML = recent.length
-    ? `<div class="sep"></div><div class="label">最近開啟的檔案（專案外）</div>${recent.slice(0, 8).map((f) => `<button class="item" data-recent="${esc(f)}" title="${esc(f)}">${esc(basename(f))}</button>`).join('')}`
+    ? `<div class="sep"></div><div class="label">最近開啟的檔案（專案外）</div>${recent.slice(0, 8).map((f) => `<button class="item" data-recent="${esc(f)}" title="${esc(f)}"><span class="it">${esc(basename(f))}</span></button>`).join('')}`
     : '';
 }
 
@@ -2192,7 +2202,7 @@ function renderTree() {
       const open = e.dir && st.tree.expanded.has(e.rel);
       const g = e.dir ? st.gitDirs.get(e.rel) : st.gitMap.get(e.rel);
       const deco = !g ? '' : e.dir ? `<span class="dot g-${esc(g)}"></span>` : `<span class="gs g-${esc(g)}">${g === '?' ? 'U' : esc(g)}</span>`;
-      rows.push(`<div class="row${e.rel === st.tree.sel ? ' sel' : ''}${e.link ? ' link' : ''}${e.dir && dirLoads.has(e.rel) ? ' loading' : ''}" data-rel="${esc(e.rel)}" data-dir="${e.dir ? 1 : ''}" style="padding-left:${depth * 12 + 6}px">`
+      rows.push(`<div class="row${e.rel === st.tree.sel ? ' sel' : ''}${e.link ? ' link' : ''}${e.dir && dirLoads.has(e.rel) ? ' loading' : ''}" data-rel="${esc(e.rel)}" data-dir="${e.dir ? 1 : ''}" title="${esc(e.rel)}" style="--d:${depth}">`
         + `<span class="tw">${e.dir ? (open ? '▾' : '▸') : ''}</span><span class="ic">${e.dir ? (open ? '📂' : '📁') : iconFor(e.name)}</span>`
         + `<span class="nm${g && !e.dir ? ` g-${esc(g)}` : ''}">${esc(e.name)}</span>${deco}</div>`);
       if (open) walk(e.rel, depth + 1);
@@ -2269,7 +2279,12 @@ function onTreeContext(e) {
   if (items.length) items.push('-');
   items.push(['新增檔案…', () => createIn(dir, false)], ['新增資料夾…', () => createIn(dir, true)]);
   if (row) items.push(['重新命名…', () => renameEntry(rel)]);
-  items.push('-', [isDir && rel ? '在這個資料夾中搜尋…' : '在專案中搜尋…', () => openSearch(false, isDir && rel ? `${rel}/` : undefined)]);
+  items.push('-', [isDir && rel ? '在這個資料夾中搜尋…' : '在專案中搜尋…', () => openSearch(false, { dir: isDir && rel ? rel : '', maxDepth: 0 })]);
+  if (isDir && rel) items.push(['在此資料夾單層搜尋…', () => openSearch(false, { dir: rel, maxDepth: 1 })]);
+  else if (row && !isDir && dir) {
+    items.push(['在所在資料夾中搜尋…', () => openSearch(false, { dir, maxDepth: 0 })]);
+    items.push(['在所在資料夾單層搜尋…', () => openSearch(false, { dir, maxDepth: 1 })]);
+  } else items.push(['在專案根目錄單層搜尋…', () => openSearch(false, { dir: '', maxDepth: 1 })]);
   items.push('-');
   const abs = row ? absOf(rel) : project().root;
   items.push(['複製路徑', () => copyText(abs)]);
@@ -2366,7 +2381,7 @@ async function renderFilter() {
   tree.innerHTML = shown.map((h, i) => {
     const name = basename(h.rel);
     const g = st.gitMap.get(h.rel);
-    return `<div class="row hit-name${i === filterSel ? ' sel' : ''}" data-rel="${esc(h.rel)}" style="padding-left:8px">`
+    return `<div class="row hit-name${i === filterSel ? ' sel' : ''}" data-rel="${esc(h.rel)}" title="${esc(h.rel)}">`
       + `<span class="ic">${iconFor(name)}</span><span class="nm${g ? ` g-${esc(g)}` : ''}">${markMatch(name, q)}</span><span class="dir">${esc(dirname(h.rel))}</span></div>`;
   }).join('') || '<div class="empty-msg">找不到符合的檔案</div>';
   if (hits.length > shown.length || st.fileList.truncated) {
@@ -3017,6 +3032,8 @@ const srch = {
   regex: false,
   showRep: false,
   more: false,
+  maxDepth: 0,
+  depthCustom: false,
   useIgnore: true, // 套用搜尋排除設定與 .gitignore
   query: null, // 目前結果使用的搜尋條件
   result: null, // { files: [{ rel, file, readOnly, matches: [{ ..., off }], collapsed }], total, truncated, tooMany, error }
@@ -3044,6 +3061,8 @@ function saveSearchPrefs() {
   store.set('search', p);
 }
 
+const depthLabel = (d) => (!d ? '' : d === 1 ? '僅單層' : `最多 ${d} 層`);
+
 function syncSearchForm() {
   $('#sCase').classList.toggle('on', srch.caseSens);
   $('#sWord').classList.toggle('on', srch.word);
@@ -3052,8 +3071,27 @@ function syncSearchForm() {
   $('#sRepToggle').textContent = srch.showRep ? '▾' : '▸';
   $('#sMore').hidden = !srch.more;
   $('#sUseIgnore').checked = srch.useIgnore;
-  const custom = $('#sInclude').value || $('#sExclude').value || !srch.useIgnore;
-  $('#sMoreBtn').textContent = `${srch.more ? '▾' : '▸'} 檔案篩選${!srch.more && custom ? '（使用中）' : ''}`;
+  const dirVal = $('#sDir').value.trim();
+  $('#sDirClear').hidden = !dirVal;
+  const d = C.normalizeSearchDepth(srch.maxDepth);
+  srch.maxDepth = d;
+  if (srch.depthCustom || d > 5) {
+    $('#sDepth').value = 'custom';
+    $('#sDepthNum').hidden = false;
+    $('#sDepthNum').value = String(d || 1);
+  } else {
+    $('#sDepth').value = String(d);
+    $('#sDepthNum').hidden = true;
+  }
+  const hasScope = !!dirVal || d > 0;
+  $('#sScopeBar').hidden = srch.more || !hasScope;
+  if (!srch.more && hasScope) {
+    const label = `📁 ${dirVal || '整個專案'}${d ? ` · ${depthLabel(d)}` : ''}`;
+    $('#sScopeTxt').textContent = label;
+    $('#sScopeTxt').title = label;
+  }
+  const custom = hasScope || $('#sInclude').value || $('#sExclude').value || !srch.useIgnore;
+  $('#sMoreBtn').textContent = `${srch.more ? '▾' : '▸'} 搜尋範圍與篩選${!srch.more && custom ? '（使用中）' : ''}`;
 }
 
 const searchOpts = () => ({
@@ -3061,6 +3099,8 @@ const searchOpts = () => ({
   regex: srch.regex,
   caseSens: srch.caseSens,
   word: srch.word,
+  dir: $('#sDir').value.trim(),
+  maxDepth: srch.maxDepth,
   include: $('#sInclude').value,
   exclude: $('#sExclude').value,
   useIgnore: srch.useIgnore,
@@ -3144,13 +3184,14 @@ function streamResult(hidden) {
   const s = srch.stream;
   if (srch.result && srch.result.stream === s.id) return srch.result;
   const keep = C.pathFilter(s.o.include, s.o.exclude);
+  const inScope = C.dirDepthFilter(s.o.dir, s.o.maxDepth);
   const hid = new Set(hidden || []);
   const res = { stream: s.id, files: [], total: 0, seen: new Set() };
   srch.query = s.o;
   srch.result = res;
   const local = [];
   for (const [rel, t] of s.open) {
-    if (!keep(rel) || hid.has(rel)) continue;
+    if (!inScope(rel) || !keep(rel) || hid.has(rel)) continue;
     const f = searchBuffer(t, rel, s.re, s.o.regex);
     if (f.matches.length) local.push(f);
   }
@@ -3238,7 +3279,8 @@ function renderSearchBar() {
   else if (r) {
     const n = countAll();
     msg = n ? `${r.files.length.toLocaleString()} 個檔案中有 ${n.toLocaleString()} 筆結果` : '沒有結果';
-    if (!n && r.ignored) msg += `<br><span class="faint">有 ${r.ignored.toLocaleString()} 個檔案或資料夾依搜尋排除設定與 .gitignore 略過，可在「檔案篩選」取消套用</span>`;
+    if (r.missingDir) msg = `<span class="warn">找不到資料夾：${esc(r.missingDir)}</span>`;
+    else if (!n && r.ignored) msg += `<br><span class="faint">有 ${r.ignored.toLocaleString()} 個檔案或資料夾依搜尋排除設定與 .gitignore 略過，可在「搜尋範圍與篩選」取消套用</span>`;
     if (r.truncated) msg += `<br><span class="warn">結果太多，只列出前 ${r.total.toLocaleString()} 筆，請縮小搜尋範圍</span>`;
     if (r.tooMany) msg += '<br><span class="warn">專案檔案太多，只搜尋了一部分</span>';
     const sk = r.skipped || {};
@@ -3508,11 +3550,26 @@ function onSearchKey(e) {
   }
 }
 
-/** ⌘⇧F／⌘⇧H：切到搜尋分頁，選取的文字（單行）帶入搜尋框 */
-function openSearch(replace, include) {
+/** ⌘⇧F／⌘⇧H：切到搜尋分頁，選取的文字（單行）帶入搜尋框；scope 可為字串（include）或 { dir, maxDepth, include } */
+function openSearch(replace, scope) {
   setSide('search');
   if (replace && !srch.showRep) { srch.showRep = true; syncSearchForm(); saveSearchPrefs(); renderSearch(); }
-  if (include !== undefined) { $('#sInclude').value = include; srch.more = true; syncSearchForm(); saveSearchPrefs(); }
+  if (scope !== undefined) {
+    if (typeof scope === 'string') {
+      $('#sInclude').value = scope;
+    } else if (scope && typeof scope === 'object') {
+      if ('dir' in scope) $('#sDir').value = scope.dir || '';
+      if ('maxDepth' in scope) {
+        srch.maxDepth = C.normalizeSearchDepth(scope.maxDepth);
+        srch.depthCustom = srch.maxDepth > 5;
+      }
+      if ('include' in scope) $('#sInclude').value = scope.include || '';
+    }
+    srch.more = true;
+    syncSearchForm();
+    saveSearchPrefs();
+    saveStateSoon();
+  }
   const t = codeTab();
   const q = $('#sQuery');
   if (t) {
@@ -3523,7 +3580,27 @@ function openSearch(replace, include) {
   const input = replace && q.value ? $('#sReplace') : q;
   input.focus();
   input.select();
-  if (q.value && (include !== undefined || !srch.query || srch.query.query !== q.value)) runSearch().catch(fail);
+  if (q.value && (scope !== undefined || !srch.query || srch.query.query !== q.value)) runSearch().catch(fail);
+}
+
+async function pickSearchDir() {
+  const p = project();
+  if (!p) { notice('請先建立或選擇專案', 'err'); return; }
+  const cur = C.normalizeSearchDir($('#sDir').value.trim());
+  const defaultPath = cur ? absOf(cur) : p.root;
+  const r = await td.dialog.open({ title: '選擇搜尋資料夾', properties: ['openDirectory'], defaultPath });
+  if (r.canceled || !r.filePaths || !r.filePaths.length) return;
+  const picked = r.filePaths[0];
+  const sep = st.info.sep;
+  const rootNoSep = p.root.endsWith(sep) ? p.root.slice(0, -sep.length) : p.root;
+  let next = null;
+  if (picked === rootNoSep || picked === p.root) next = '';
+  else next = relOf(picked);
+  if (next === null) { notice('請選擇專案內的資料夾', 'err'); return; }
+  $('#sDir').value = next;
+  syncSearchForm();
+  saveStateSoon();
+  runSearch().catch(fail);
 }
 
 function bindSearch() {
@@ -3545,8 +3622,55 @@ function bindSearch() {
     $(id).onclick = () => { srch[key] = !srch[key]; syncSearchForm(); saveSearchPrefs(); runSearch().catch(fail); };
   }
   $('#sRepToggle').onclick = () => { srch.showRep = !srch.showRep; syncSearchForm(); saveSearchPrefs(); renderSearch(); if (srch.showRep) $('#sReplace').focus(); };
-  $('#sMoreBtn').onclick = () => { srch.more = !srch.more; syncSearchForm(); saveSearchPrefs(); if (srch.more) $('#sInclude').focus(); };
+  $('#sMoreBtn').onclick = () => { srch.more = !srch.more; syncSearchForm(); saveSearchPrefs(); if (srch.more) $('#sDir').focus(); };
   $('#sUseIgnore').onchange = () => { srch.useIgnore = $('#sUseIgnore').checked; syncSearchForm(); saveSearchPrefs(); runSearch().catch(fail); };
+  $('#sDir').addEventListener('input', () => { syncSearchForm(); saveStateSoon(); runSearchSoon(450); });
+  $('#sDir').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); runSearch().catch(fail); } });
+  $('#sDirClear').onclick = () => { $('#sDir').value = ''; syncSearchForm(); saveStateSoon(); runSearch().catch(fail); };
+  $('#sScopeClear').onclick = () => { $('#sDir').value = ''; srch.maxDepth = 0; srch.depthCustom = false; syncSearchForm(); saveStateSoon(); runSearch().catch(fail); };
+  $('#sDepth').onchange = () => {
+    const val = $('#sDepth').value;
+    if (val === 'custom') {
+      srch.depthCustom = true;
+      srch.maxDepth = Math.max(1, C.normalizeSearchDepth($('#sDepthNum').value) || 2);
+      syncSearchForm();
+      $('#sDepthNum').focus();
+      $('#sDepthNum').select();
+    } else {
+      srch.depthCustom = false;
+      srch.maxDepth = C.normalizeSearchDepth(val);
+      syncSearchForm();
+    }
+    saveStateSoon();
+    runSearch().catch(fail);
+  };
+  const onDepthNum = () => {
+    srch.depthCustom = true;
+    srch.maxDepth = Math.max(1, C.normalizeSearchDepth($('#sDepthNum').value) || 1);
+    syncSearchForm();
+    saveStateSoon();
+    runSearchSoon(300);
+  };
+  $('#sDepthNum').addEventListener('input', onDepthNum);
+  $('#sDepthNum').addEventListener('change', onDepthNum);
+  $('#sDepthNum').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); runSearch().catch(fail); } });
+  $('#sDirPick').onclick = (e) => {
+    const items = [['瀏覽資料夾…', () => pickSearchDir().catch(fail)]];
+    const tab = codeTab();
+    const tabRel = tab && tab.file ? relOf(tab.file) : null;
+    const tabDir = tabRel ? dirname(tabRel) : '';
+    const setDir = (d) => { $('#sDir').value = d; syncSearchForm(); saveStateSoon(); runSearch().catch(fail); };
+    if (tabDir) items.push([`目前檔案所在：${tabDir}`, () => setDir(tabDir)]);
+    const sel = st.tree.sel;
+    if (sel) {
+      const selRow = $(`#tree .row[data-rel="${CSS.escape(sel)}"]`);
+      const selIsDir = selRow ? !!selRow.dataset.dir : false;
+      const selDir = selIsDir ? sel : dirname(sel);
+      if (selDir && selDir !== tabDir) items.push([`檔案樹選取：${selDir}`, () => setDir(selDir)]);
+    }
+    if ($('#sDir').value.trim()) items.push('-', ['整個專案（清除資料夾限制）', () => setDir('')]);
+    contextMenu(e, items);
+  };
   for (const id of ['#sInclude', '#sExclude']) {
     $(id).addEventListener('input', () => { saveSearchPrefs(); runSearchSoon(500); });
     $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); runSearch().catch(fail); } });
@@ -4308,7 +4432,7 @@ function renderCalls() {
       const canOpen = !c.top && !c.recursive && c.depth < 12;
       // 名稱固定顯示；類別名稱與檔案在後面，側欄太窄時截斷（完整位置在提示）
       const where = c.top ? `${basename(c.rel)}:${c.line}` : `${c.owner ? `${c.owner} · ` : ''}${basename(c.rel)}:${c.line}`;
-      rows.push(`<div class="row ch-node${c.likely ? '' : ' unlikely'}" data-i="${i}" style="padding-left:${4 + c.depth * 14}px" title="${esc(`${callLabel(c)}\n${c.rel}:${c.line}\n${c.calls.length} 處呼叫`)}">`
+      rows.push(`<div class="row ch-node${c.likely ? '' : ' unlikely'}" data-i="${i}" style="--d:${c.depth}" title="${esc(`${callLabel(c)}\n${c.rel}:${c.line}\n${c.calls.length} 處呼叫`)}">`
         + `<span class="tw">${canOpen ? (c.open ? '▾' : '▸') : ''}</span>`
         + `<span class="nm">${esc(c.top ? '（檔案最上層）' : c.name)}</span>`
         + `${c.recursive ? '<span class="dim">（遞迴）</span>' : ''}`
@@ -4316,12 +4440,12 @@ function renderCalls() {
       if (c.open) {
         for (let k = 0; k < c.calls.length; k++) {
           const call = c.calls[k];
-          rows.push(`<div class="row ch-call" data-i="${i}" data-k="${k}" style="padding-left:${22 + (c.depth + 1) * 14}px" title="${esc(`${c.rel}:${call.line}`)}">`
+          rows.push(`<div class="row ch-call" data-i="${i}" data-k="${k}" style="--d:${c.depth + 1}" title="${esc(`${c.rel}:${call.line}`)}">`
             + `<span class="ln">${call.line}</span><span class="pv">${esc(call.text)}</span></div>`);
         }
-        if (c.loading) rows.push(`<div class="row dim" style="padding-left:${22 + (c.depth + 1) * 14}px">搜尋中…</div>`);
-        else if (c.error) rows.push(`<div class="row dim" style="padding-left:${22 + (c.depth + 1) * 14}px">${esc(c.error)}</div>`);
-        else if (c.children && !c.children.length) rows.push(`<div class="row dim" style="padding-left:${22 + (c.depth + 1) * 14}px">沒有找到呼叫者（測試、進入點、框架或反射呼叫）</div>`);
+        if (c.loading) rows.push(`<div class="row dim" style="--d:${c.depth + 1}">搜尋中…</div>`);
+        else if (c.error) rows.push(`<div class="row dim" style="--d:${c.depth + 1}">${esc(c.error)}</div>`);
+        else if (c.children && !c.children.length) rows.push(`<div class="row dim" style="--d:${c.depth + 1}">沒有找到呼叫者（測試、進入點、框架或反射呼叫）</div>`);
         walk(c);
       }
     }

@@ -9,6 +9,7 @@
  *   worker 不能用時（建立失敗、當掉）改回主執行緒的非同步讀檔。
  * 取代：重新讀檔，確認每一處的原文還和搜尋時一樣才寫入，並保留換行字元與 BOM。
  */
+const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const C = require('../ui/code-core');
@@ -103,7 +104,7 @@ function runChunk(wk, msg) {
 /* ───────────── 搜尋 ───────────── */
 
 /**
- * 搜尋專案：opts = { query, regex, caseSens, word, include, exclude, skip（不搜尋的相對路徑，例如已在編輯器開啟的檔案）, only（只搜尋這些相對路徑） }
+ * 搜尋專案：opts = { query, regex, caseSens, word, dir（限定資料夾，相對路徑）, maxDepth（限制層數，0 不限、1 單層）, include, exclude, skip（不搜尋的相對路徑，例如已在編輯器開啟的檔案）, only（只搜尋這些相對路徑） }
  * scopeArg：檔案樹排除清單字串，或 { exclude, patterns（搜尋排除）, gitignore }（見 ignore.js）。
  * 回傳的 hidden 是 skip 裡落在排除範圍內的路徑（畫面據此不搜尋這些已開啟的分頁），ignored 是被搜尋排除或 .gitignore 略過的項目數。
  * 新的搜尋開始時，還在跑的舊搜尋會停止並回傳 { canceled: true }。
@@ -120,10 +121,29 @@ async function search(root, opts, scopeArg, onProgress = null, index = null) {
   try { re = C.searchRegex(opts); } catch (err) { throw new Error(`規則運算式有誤：${err.message}`); }
   if (!re) return { files: [], total: 0, searched: 0, skipped: {}, truncated: false, hidden: [], ignored: 0 };
   const groups = !!opts.regex;
+  const dirNorm = C.normalizeSearchDir(opts.dir);
+  if (dirNorm === null) throw new Error('搜尋資料夾必須在專案內');
+  const maxDepth = C.normalizeSearchDepth(opts.maxDepth);
   const keep = C.pathFilter(opts.include, opts.exclude);
   const skipSet = new Set(opts.skip || []);
   const ignore = scope.patterns || scope.gitignore ? new Ignorer(root, scope) : null;
   const skipName = files.excluder(excludeSetting);
+  const resolve = files.resolver(root);
+  let startDir = dirNorm;
+  if (dirNorm && !Array.isArray(opts.only)) {
+    let absDir;
+    try { absDir = resolve(dirNorm); } catch { throw new Error('搜尋資料夾必須在專案內'); }
+    let st;
+    try { st = fs.statSync(absDir); } catch { st = null; }
+    if (!st || !st.isDirectory()) {
+      return { files: [], total: 0, searched: 0, skipped: { binary: 0, large: 0 }, truncated: false, tooMany: false, hidden: [], ignored: 0, pruned: 0, indexed: false, fromIndex: false, missingDir: dirNorm };
+    }
+    try {
+      const realRel = files.toRel(path.relative(fs.realpathSync(root), fs.realpathSync(absDir)));
+      if (realRel && realRel.toLowerCase() === dirNorm.toLowerCase()) startDir = realRel;
+    } catch { /* 沿用原字串 */ }
+  }
+  const inScope = C.dirDepthFilter(startDir, maxDepth);
   const hidden = Array.isArray(opts.only) ? [] : [...skipSet].filter((rel) => typeof rel === 'string'
     && (rel.split('/').some(skipName) || (ignore && ignore.pathIgnored(rel, false))));
   let list;
@@ -135,15 +155,23 @@ async function search(root, opts, scopeArg, onProgress = null, index = null) {
   let links = null;
   let fromIndex = false;
   if (Array.isArray(opts.only)) list = opts.only.filter((r) => typeof r === 'string');
-  else if (index && index.list && index.key === scopeKey(scope)) {
-    // 索引的範圍和這次搜尋相同（而且剛更新過）：用它的檔案清單，不再走一次資料夾
-    ({ files: list, truncated: tooMany, ignored, links } = index.list());
-    fromIndex = true;
-  } else ({ files: list, truncated: tooMany, ignored, links } = files.listFiles(root, excludeSetting, MAX_SEARCH_FILES, { ignore }));
+  else if (startDir && (startDir.split('/').some(skipName) || (ignore && ignore.pathIgnored(startDir, true)))) {
+    list = [];
+    ignored = 1;
+  } else if (index && index.list && index.key === scopeKey(scope)) {
+    // 索引的範圍和這次搜尋相同（而且剛更新過）：用它的檔案清單，不再走一次資料夾；
+    // 若索引本身被截斷且有指定子資料夾，改走指定資料夾以免漏掉
+    const il = index.list();
+    if (!startDir || !il.truncated) {
+      ({ files: list, truncated: tooMany, ignored, links } = il);
+      fromIndex = true;
+    } else {
+      ({ files: list, truncated: tooMany, ignored, links } = files.listFiles(root, excludeSetting, MAX_SEARCH_FILES, { ignore, start: startDir, maxDepth }));
+    }
+  } else ({ files: list, truncated: tooMany, ignored, links } = files.listFiles(root, excludeSetting, MAX_SEARCH_FILES, { ignore, start: startDir, maxDepth }));
   const needles = index ? C.wordNeedles(opts) : null;
   let pruned = 0; // 索引確定不符合、沒有讀的檔案數
   const skipped = { binary: 0, large: 0 };
-  const resolve = files.resolver(root);
   const live = () => token === current;
 
   // 1. 挑出要讀的檔案（在主執行緒，很快）
@@ -151,7 +179,7 @@ async function search(root, opts, scopeArg, onProgress = null, index = null) {
   for (let i = 0; i < list.length; i++) {
     if (i % 5000 === 4999) { await tick(); if (!live()) return { canceled: true }; }
     const rel = list[i];
-    if (skipSet.has(rel) || (!opts.only && !keep(rel))) continue;
+    if (skipSet.has(rel) || (!opts.only && (!inScope(rel) || !keep(rel)))) continue;
     if (binaryExt(rel)) { skipped.binary++; continue; }
     if (needles && !C.blobMayMatch(index.get(rel), needles)) { pruned++; continue; }
     let abs;

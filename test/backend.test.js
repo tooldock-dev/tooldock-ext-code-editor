@@ -29,6 +29,21 @@ test('目錄列表：資料夾在前、數字自然排序、套用排除清單�
   assert.equal(files.listFiles(dir, '', 2).truncated, true);
 }));
 
+test('listFiles：支援指定資料夾與單層／多層 maxDepth', () => withTmp((dir) => {
+  const write = (rel) => {
+    const p = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, '');
+  };
+  for (const rel of ['r.txt', 'a/l1.txt', 'a/b/l2.txt', 'a/b/c/l3.txt', 'a/b/c/d/l4.txt', 'a2/x.txt']) write(rel);
+  assert.deepEqual(files.listFiles(dir, '', 100, { maxDepth: 1 }).files.sort(), ['r.txt']);
+  assert.deepEqual(files.listFiles(dir, '', 100, { maxDepth: 2 }).files.sort(), ['a/l1.txt', 'a2/x.txt', 'r.txt']);
+  assert.deepEqual(files.listFiles(dir, '', 100, { start: 'a', maxDepth: 1 }).files.sort(), ['a/l1.txt']);
+  assert.deepEqual(files.listFiles(dir, '', 100, { start: 'a', maxDepth: 2 }).files.sort(), ['a/b/l2.txt', 'a/l1.txt']);
+  assert.deepEqual(files.listFiles(dir, '', 100, { start: 'a', maxDepth: 3 }).files.sort(), ['a/b/c/l3.txt', 'a/b/l2.txt', 'a/l1.txt']);
+  assert.deepEqual(files.listFiles(dir, '', 100, { start: 'a', maxDepth: 0 }).files.sort(), ['a/b/c/d/l4.txt', 'a/b/c/l3.txt', 'a/b/l2.txt', 'a/l1.txt']);
+}));
+
 test('讀寫：保留 CRLF 與 BOM；二進位與 Big5 檔案', () => withTmp((dir) => {
   const f = path.join(dir, 'a.cs');
   fs.writeFileSync(f, '﻿class A {\r\n}\r\n');

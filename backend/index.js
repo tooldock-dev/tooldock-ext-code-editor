@@ -6,6 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const C = require('../ui/code-core');
 const files = require('./files');
 const git = require('./git');
 const search = require('./search');
@@ -351,8 +352,14 @@ exports.activate = (context) => {
 
   // 檔案樹
   h('listDir', ({ id, rel }) => files.listDir(project(id).root, rel || '', exclude()));
-  h('listFiles', (id) => {
-    const { links, ...r } = files.listFiles(project(id).root, exclude());
+  h('listFiles', (arg) => {
+    const id = typeof arg === 'object' && arg ? arg.id : arg;
+    const rawDir = typeof arg === 'object' && arg ? arg.dir : '';
+    const rawDepth = typeof arg === 'object' && arg ? arg.maxDepth : 0;
+    const start = C.normalizeSearchDir(rawDir);
+    if (start === null) throw new Error('搜尋資料夾必須在專案內');
+    const maxDepth = C.normalizeSearchDepth(rawDepth);
+    const { links, ...r } = files.listFiles(project(id).root, exclude(), undefined, { start, maxDepth });
     return r;
   });
   h('create', ({ id, dir, name, isDir }) => files.create(project(id).root, dir || '', name, isDir));
