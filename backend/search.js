@@ -339,6 +339,11 @@ async function search(root, opts, scopeArg, onProgress = null, index = null) {
   }
 
   if (!live()) return { canceled: true };
+  // 索引的略過數量是上次完整掃描時算的，之後才出現的排除資料夾不在裡面。
+  // 沒有結果時畫面靠這個數字提示使用者，所以只在這個情況重新走訪一次。
+  if (!total && fromIndex && !ignored) {
+    ({ ignored } = files.listFiles(root, excludeSetting, MAX_SEARCH_FILES, { ignore, start: startDir, maxDepth }));
+  }
   const extra = { skipped, truncated, tooMany, hidden, ignored, pruned, indexed: usedTri || !!needles, fromIndex };
   if (onProgress) {
     return { files: out.slice(sent).map(strip), streamed: true, total, searched, ...extra };
