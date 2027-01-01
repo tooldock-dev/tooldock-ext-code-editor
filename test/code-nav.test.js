@@ -158,3 +158,16 @@ test('後端：找呼叫者、符號搜尋、類別成員、搜尋使用索引�
   assert.ok(d.files.some((f) => f.rel === 'src/New.java'));
   assert.ok(!d.files.some((f) => f.rel === 'src/Web.java'));
 }));
+
+test('沿用索引搜尋沒有結果時，索引建立後才出現的排除資料夾也算進略過數量', async () => withTmp(async (dir) => {
+  const scope = { exclude: '', patterns: 'Pods/', gitignore: false };
+  write(dir, 'src/a.js', 'const a = 1;\n');
+  await symbols.refresh(dir, scope);
+  const idx = await symbols.wordFilter(dir, scope);
+  assert.ok(idx);
+  write(dir, 'ios/Pods/lib.m', '// NEEDLE\n');
+  const r = await search.search(dir, { query: 'NEEDLE' }, scope, null, idx);
+  assert.ok(r.fromIndex);
+  assert.equal(r.total, 0);
+  assert.ok(r.ignored > 0, `略過數量：${r.ignored}`);
+}));
